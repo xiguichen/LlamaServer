@@ -53,11 +53,14 @@ experts, 8 active. Fork breakdown (HANDOFF):
    on the GPU; CPU slots are then 0. `n_ubatch` returns to `batchSize` because
    the cache skips a layer whose micro-batch selects more experts than it holds
    instead of aborting, which restores batched prefill. This is the app half of
-   the fork's Metal transport. The fork's read-ahead is wired (`moe_cache_prefetch`,
-   default off) and non-blocking since 2026-12-14, but the app does not set it
-   yet: it needs an xcframework release that carries the param, and a wrong
-   prediction then evicts a good slot. The reader's staging ring (32 × 2 MiB per
-   device) lives inside the 256 MB safety margin, not in the slot budget.
+   the fork's Metal transport. It also sets `moe_cache_prefetch` (same
+   `ExpertStreamSpec` prefetch flag, cap from the plan's slot count) against the
+   b13137 xcframework, which carries the param. The fork queues those reads
+   without blocking and flushes them before the next layer's plan, so a wrong
+   prediction costs a slot, not a stall. The reader's staging ring (32 × 2 MiB
+   per device) lives inside the 256 MB safety margin, not in the slot budget.
+   Whether the read-ahead helps on a phone is **unknown**: the reader has no
+   test and nothing has run on a device.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested): leftover KV after
 context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
@@ -77,11 +80,11 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    batched prefill (`n_ubatch = batchSize`). The fork builds the next cached
    layer's router logits, calls `plan_prefetch`, and since 2026-12-14 queues the
    reads without blocking the copy callback (`moe_cache_prefetch`, default off;
-   flushed before the next layer's plan). It is compile-checked on the CPU
-   backend only: the reader has no test and nothing has run on a device, so
-   whether the read-ahead wins or loses on a phone is **unknown**. Next: a
-   CPU-backend integration test of the reader, an xcframework release with the
-   prefetch params, then the app toggle plus a device A/B.
+   flushed before the next layer's plan) and the app sets both params from the
+   same plan. It is compile-checked on the CPU backend only: the reader has no
+   test and nothing has run on a device, so whether the read-ahead wins or loses
+   on a phone is **unknown**. Next: a CPU-backend integration test of the
+   reader, then a device A/B of the toggle with prefetch on and off.
 2. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
 3. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path

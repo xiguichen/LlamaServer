@@ -169,6 +169,10 @@ final class LlamaInference: @unchecked Sendable {
     /// Whether the expert cache prefetches layer l+1 while layer l computes.
     private var expertPrefetch = false
 
+    /// Slot count the read-ahead cap is derived from. With the device cache the
+    /// CPU slot count is 0, but the bank holds the same number of slots.
+    private var expertPrefetchCap = 0
+
     /// Logical max tokens per llama_decode call. A single decode must NOT exceed
     /// this or llama.cpp aborts (ggml_abort) — the prompt is decoded in chunks.
     let batchSize: Int
@@ -667,6 +671,7 @@ final class LlamaInference: @unchecked Sendable {
             useMtp: useMtp)
         var plannedExpertSlots = 0
         var plannedExpertPrefetch = false
+        var plannedExpertPrefetchCap = 0
         var plannedExpertCacheBytes = 0
         // A streamed MoE can spend what the context does not need on expert
         // slots. Size them *after* the context is granted, then hold the cache
@@ -693,11 +698,14 @@ final class LlamaInference: @unchecked Sendable {
                     // slot path stays at zero (llama.cpp prefers the cache and
                     // would otherwise skip `llama_expert_stream` anyway).
                     plannedExpertCacheBytes = cache.cacheBytes
+                    plannedExpertPrefetch = cache.prefetch
+                    plannedExpertPrefetchCap = cache.slots
                     FileLogger.shared.info(
-                        "expert cache: device (\(cache.cacheBytes / (1024 * 1024)) MB in a Metal bank), prefetch not wired yet, holding back \(cache.reserveBytes / (1024 * 1024)) MB")
+                        "expert cache: device (\(cache.cacheBytes / (1024 * 1024)) MB in a Metal bank), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots))), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
                 } else {
                     plannedExpertSlots = cache.slots
                     plannedExpertPrefetch = cache.prefetch
+                    plannedExpertPrefetchCap = cache.slots
                     FileLogger.shared.info(
                         "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots))), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
                 }
@@ -706,6 +714,7 @@ final class LlamaInference: @unchecked Sendable {
         expertStreaming = streamExperts
         expertCacheSlots = plannedExpertSlots
         expertPrefetch = plannedExpertPrefetch
+        expertPrefetchCap = plannedExpertPrefetchCap
         expertCacheBytes = plannedExpertCacheBytes
         let kvBudget = plan.bindingKvBudgetBytes
         let bindingComputeBytes = plan.systemCap < plan.processCap
@@ -792,12 +801,18 @@ final class LlamaInference: @unchecked Sendable {
         ctxParams.expert_cache_slots = Int32(plannedExpertSlots)
         ctxParams.expert_prefetch = plannedExpertPrefetch
         ctxParams.expert_prefetch_cap = Int32(
-            ExpertStreamSpec.resolvedPrefetchCap(slots: plannedExpertSlots))
+            ExpertStreamSpec.resolvedPrefetchCap(slots: plannedExpertPrefetchCap))
         // Device expert cache (fork `llama_moe_cache`). Zero keeps the CPU slot
         // path; a non-zero size moves the same budget into a Metal bank that the
         // expert matmuls read, so the graph stops splitting per layer.
         ctxParams.moe_cache_size = plannedExpertCacheBytes
         ctxParams.moe_cache_cpu_share = 0
+        // Read the experts predicted for the next layer while this one computes.
+        // The fork queues the reads without blocking and flushes them before the
+        // next layer's plan, so a wrong prediction costs a slot, not a stall.
+        ctxParams.moe_cache_prefetch = plannedExpertPrefetch
+        ctxParams.moe_cache_prefetch_cap = Int32(
+            ExpertStreamSpec.resolvedPrefetchCap(slots: plannedExpertPrefetchCap))
 
         // Determine the number of MTP output slots. When mtpHeads is explicitly
         // set (non-zero), honour that. Otherwise query the model's GGUF metadata
@@ -989,6 +1004,8 @@ final class LlamaInference: @unchecked Sendable {
         p.expert_prefetch = false
         p.expert_prefetch_cap = 0
         p.moe_cache_size = 0
+        p.moe_cache_prefetch = false
+        p.moe_cache_prefetch_cap = 0
         guard let ctx = llama_init_from_model(model, p) else {
             FileLogger.shared.warn("metal pre-warm: tiny context creation returned NULL; skipping warmup")
             return
@@ -1172,9 +1189,12 @@ final class LlamaInference: @unchecked Sendable {
         ctxParams.expert_cache_slots = Int32(expertCacheSlots)
         ctxParams.expert_prefetch = expertPrefetch
         ctxParams.expert_prefetch_cap = Int32(
-            ExpertStreamSpec.resolvedPrefetchCap(slots: expertCacheSlots))
+            ExpertStreamSpec.resolvedPrefetchCap(slots: expertPrefetchCap))
         ctxParams.moe_cache_size = expertCacheBytes
         ctxParams.moe_cache_cpu_share = 0
+        ctxParams.moe_cache_prefetch = expertPrefetch
+        ctxParams.moe_cache_prefetch_cap = Int32(
+            ExpertStreamSpec.resolvedPrefetchCap(slots: expertPrefetchCap))
         // Target stays a NORMAL context; give it the recurrent-state ring for
         // cheap draft rollback when MTP is requested (see init()).
         if useMtp {
