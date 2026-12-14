@@ -225,6 +225,8 @@ enum KVCacheSpec {
         let bindingKvBudgetBytes: Int
         /// System compute charged for this batch's wired check.
         let systemComputeBytes: Int
+        /// Memory committed outside the KV cache (expert slot cache + safety).
+        let extraReserveBytes: Int
     }
 
     /// Chooses the context and micro-batch against two measured limits:
@@ -232,6 +234,11 @@ enum KVCacheSpec {
     ///     processKv  = budgetBytes - computeReserveBytes(batch, mtp)
     ///     systemKv   = systemWiredBudgetBytes - modelBytes - systemComputeBytes(batch, mtp)
     ///     memoryCap  = min(maxContextByMemory(processKv), maxContextByMemory(systemKv))
+    ///
+    /// `extraReserveBytes` is memory already committed outside the KV cache
+    /// (the fork's expert slot cache, plus its safety margin). It is subtracted
+    /// from both KV budgets so the cache and the context can never be planned
+    /// against the same bytes.
     ///
     /// 1024 is preferred (measured ~29% faster prefill) when it can back the
     /// desired window at **both** limits. If it cannot, 512 leaves ~0.8 GiB more
@@ -241,18 +248,20 @@ enum KVCacheSpec {
     static func contextPlan(budgetBytes: Int, modelBytes: Int,
                             chargedBytesPerToken: Int,
                             desiredContext: Int, useMtp: Bool,
-                            wiredBudgetBytes: Int = systemWiredBudgetBytes) -> ContextPlan {
+                            wiredBudgetBytes: Int = systemWiredBudgetBytes,
+                            extraReserveBytes: Int = 0) -> ContextPlan {
+        let extra = max(0, extraReserveBytes)
         let batches = [1024, 512]
         var fallback: ContextPlan?
         for batch in batches {
             let reserve = computeReserveBytes(batchSize: batch, useMtp: useMtp)
-            let processKvBudget = budgetBytes - reserve
+            let processKvBudget = budgetBytes - reserve - extra
             let processCap = maxContextByMemory(
                 kvBudgetBytes: processKvBudget,
                 chargedBytesPerToken: chargedBytesPerToken)
 
             let systemCompute = systemComputeBytes(batchSize: batch, useMtp: useMtp)
-            let systemKvBudget = wiredBudgetBytes - modelBytes - systemCompute
+            let systemKvBudget = wiredBudgetBytes - modelBytes - systemCompute - extra
             let systemCap = maxContextByMemory(
                 kvBudgetBytes: systemKvBudget,
                 chargedBytesPerToken: chargedBytesPerToken)
@@ -266,7 +275,8 @@ enum KVCacheSpec {
                 processCap: processCap,
                 systemCap: systemCap,
                 bindingKvBudgetBytes: min(processKvBudget, systemKvBudget),
-                systemComputeBytes: systemCompute)
+                systemComputeBytes: systemCompute,
+                extraReserveBytes: extra)
             if memoryCap >= desiredContext { return plan }
             fallback = plan
         }
@@ -275,7 +285,8 @@ enum KVCacheSpec {
             computeReserveBytes: computeReserveBytes(batchSize: 512, useMtp: useMtp),
             memoryCap: 0, processCap: 0, systemCap: 0,
             bindingKvBudgetBytes: 0,
-            systemComputeBytes: systemComputeBytes(batchSize: 512, useMtp: useMtp))
+            systemComputeBytes: systemComputeBytes(batchSize: 512, useMtp: useMtp),
+            extraReserveBytes: extra)
     }
 
     /// Whether a context of `contextSize` tokens needs the Metal pre-warm

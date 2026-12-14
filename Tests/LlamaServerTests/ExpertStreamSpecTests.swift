@@ -1,0 +1,108 @@
+import XCTest
+
+/// Expert slot cache sizing. The cache is private memory: it may only be funded
+/// from KV the context plan did not need, and the context must never shrink to
+/// buy cache.
+final class ExpertStreamSpecTests: XCTestCase {
+    private let MiB = 1024 * 1024
+    private let GiB = 1024 * 1024 * 1024
+
+    func testQwen4SlotIsTheForkCalibration() {
+        // 40 MoE layers x 1.77 MB per expert slice (Qwen4-35B-A3B Q4_K_M);
+        // the fork records 16 slots ~= 1.1 GB.
+        XCTAssertEqual(ExpertStreamSpec.qwen4BytesPerSlot, 40 * 1_770_000)
+        XCTAssertEqual(ExpertStreamSpec.maxSlots, 32)
+        XCTAssertEqual(ExpertStreamSpec.prefetchCap, 4)
+    }
+
+    func testCacheOnlyTakesWhatTheContextDoesNotNeed() {
+        // 5.7GiB KV budget, a 1.51GiB context, 256MiB safety: ~3.94GiB is left,
+        // enough for the 32-slot cap (32 x 70.8MB = 2.27GB).
+        let context = 1_509_949_440   // 262,144 x 5,760 B/token (q4_0, Qwen4)
+        let budget = 5_700_000_000
+        let plan = ExpertStreamSpec.plan(kvBudgetBytes: budget,
+                                         contextBytes: context,
+                                         bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot)
+        XCTAssertEqual(plan.slots, 32)
+        XCTAssertEqual(plan.cacheBytes, 32 * ExpertStreamSpec.qwen4BytesPerSlot)
+        XCTAssertEqual(plan.reserveBytes,
+                       plan.cacheBytes + ExpertStreamSpec.safetyBytes)
+        XCTAssertTrue(plan.prefetch)
+    }
+
+    func testTightBudgetLeavesTheContextAlone() {
+        // No bytes beyond the context and the safety margin: zero slots, and no
+        // reserve is charged, so the plan is exactly the one without a cache.
+        let context = 2_000 * MiB
+        let plan = ExpertStreamSpec.plan(kvBudgetBytes: context + 100 * MiB,
+                                         contextBytes: context,
+                                         bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot)
+        XCTAssertEqual(plan.slots, 0)
+        XCTAssertEqual(plan.cacheBytes, 0)
+        XCTAssertEqual(plan.reserveBytes, 0)
+        XCTAssertFalse(plan.prefetch, "no slots means nothing to prefetch")
+    }
+
+    func testSlotCountIsCapped() {
+        let plan = ExpertStreamSpec.plan(kvBudgetBytes: 100 * GiB,
+                                         contextBytes: 0,
+                                         bytesPerSlot: 1_000_000)
+        XCTAssertEqual(plan.slots, ExpertStreamSpec.maxSlots)
+    }
+
+    func testZeroSlotCostDoesNotDivideByZero() {
+        let plan = ExpertStreamSpec.plan(kvBudgetBytes: 8 * GiB,
+                                         contextBytes: 1 * GiB,
+                                         bytesPerSlot: 0)
+        XCTAssertEqual(plan.slots, 0)
+        XCTAssertEqual(plan.reserveBytes, 0)
+    }
+
+    func testPrefetchCanBeDisabled() {
+        let plan = ExpertStreamSpec.plan(kvBudgetBytes: 8 * GiB,
+                                         contextBytes: 1 * GiB,
+                                         bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
+                                         prefetch: false)
+        XCTAssertGreaterThan(plan.slots, 0)
+        XCTAssertFalse(plan.prefetch)
+    }
+
+    func testSlotsForceSingleTokenMicroBatches() {
+        // The fork aborts when a layer needs more distinct experts in one
+        // micro-batch than it has slots; prompt tokens must not share one.
+        XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 32, batchSize: 1024), 1)
+        XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 1, batchSize: 512), 1)
+        XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 0, batchSize: 1024), 1024)
+        XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 0, batchSize: 0), 1)
+    }
+
+    // MARK: - Interaction with the context plan
+
+    func testQwen4OnTheEightGiBTierKeepsTheWindowAndGetsSlots() {
+        // The plan first grants 262,144 at batch 1024; the cache is then sized
+        // from the leftover and held back, so the context stays at the window.
+        let budget = 8_053_063_680
+        let bpt = 5_760
+        let first = KVCacheSpec.contextPlan(
+            budgetBytes: budget, modelBytes: 0,
+            chargedBytesPerToken: bpt,
+            desiredContext: 262_144, useMtp: false)
+        XCTAssertEqual(first.contextSize, 262_144)
+
+        let cache = ExpertStreamSpec.plan(
+            kvBudgetBytes: first.bindingKvBudgetBytes,
+            contextBytes: first.contextSize * bpt,
+            bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot)
+        XCTAssertEqual(cache.slots, 32)
+
+        let final = KVCacheSpec.contextPlan(
+            budgetBytes: budget, modelBytes: 0,
+            chargedBytesPerToken: bpt,
+            desiredContext: 262_144, useMtp: false,
+            extraReserveBytes: cache.reserveBytes)
+        XCTAssertEqual(final.contextSize, 262_144,
+                       "the cache must not shrink the granted context")
+        XCTAssertEqual(final.extraReserveBytes, cache.reserveBytes)
+        XCTAssertGreaterThanOrEqual(final.bindingKvBudgetBytes, 262_144 * bpt)
+    }
+}

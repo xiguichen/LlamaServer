@@ -150,6 +150,17 @@ final class LlamaInference: @unchecked Sendable {
     /// instance creates (target, MTP draft, recreate).
     private let yarnLongContext: Bool
 
+    /// True when the model is larger than physical RAM and its routed experts
+    /// are read on demand through the mapping (the fork's expert stream).
+    private(set) var expertStreaming = false
+
+    /// Expert slots per MoE layer (`expert_cache_slots`), 0 when off. Sized by
+    /// `ExpertStreamSpec` from the KV budget the context plan already granted.
+    private(set) var expertCacheSlots = 0
+
+    /// Whether the expert cache prefetches layer l+1 while layer l computes.
+    private var expertPrefetch = false
+
     /// Logical max tokens per llama_decode call. A single decode must NOT exceed
     /// this or llama.cpp aborts (ggml_abort) — the prompt is decoded in chunks.
     let batchSize: Int
@@ -188,6 +199,13 @@ final class LlamaInference: @unchecked Sendable {
             return String(cString: valBuf)
         }
         return nil
+    }
+
+    /// Exact-key metadata lookup (the arch string, which has no shared suffix).
+    private static func ggufMeta(_ model: OpaquePointer, key: String) -> String? {
+        var buf = [CChar](repeating: 0, count: 64)
+        guard llama_model_meta_val_str(model, key, &buf, buf.count) > 0 else { return nil }
+        return String(cString: buf)
     }
 
     init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false) throws {
@@ -299,9 +317,10 @@ final class LlamaInference: @unchecked Sendable {
         // 2.78GB load moved `phys_footprint` by only 63.6MB (docs/MEMORY.md),
         // so the per-process budget only bounds a *resident* load. Comparing
         // the whole file against that budget rejected 5GB GGUFs that mmap can
-        // page through fine. Only a file that does not fit physical RAM is
-        // refused up front; an over-budget file is pinned to mmap below so the
-        // loader cannot silently fall back to a resident read of that size.
+        // page through fine. An over-budget file is pinned to mmap below so the
+        // loader cannot silently fall back to a resident read of that size; the
+        // post-load check is the one that decides whether the *model* (all
+        // shards, not this file) fits.
         let modelFileBytes: Int
         if let attrs = try? FileManager.default.attributesOfItem(atPath: modelPath),
            let size = (attrs[.size] as? NSNumber)?.intValue {
@@ -526,12 +545,41 @@ final class LlamaInference: @unchecked Sendable {
         // ceiling: model + compute + charged KV. Use the smaller KV budget for
         // messages and slack; `computeReserveBytes` alone would quote headroom
         // the machine does not have.
-        let plan = KVCacheSpec.contextPlan(
+        var plan = KVCacheSpec.contextPlan(
             budgetBytes: budget,
             modelBytes: planModelBytes,
             chargedBytesPerToken: chargedBytesPerToken,
             desiredContext: effective,
             useMtp: useMtp)
+        var plannedExpertSlots = 0
+        var plannedExpertPrefetch = false
+        // A streamed MoE can spend what the context does not need on expert
+        // slots. Size them *after* the context is granted, then hold the cache
+        // back from the plan: the context never shrinks to buy cache. Only the
+        // architecture with a measured slice size gets a cache; without one the
+        // model still runs, just with every active expert read from the mapping.
+        if streamExperts, Self.ggufMeta(loadedModel, key: "general.architecture") == "qwen4exp" {
+            let cache = ExpertStreamSpec.plan(
+                kvBudgetBytes: plan.bindingKvBudgetBytes,
+                contextBytes: plan.contextSize * chargedBytesPerToken,
+                bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot)
+            if cache.slots > 0 {
+                plan = KVCacheSpec.contextPlan(
+                    budgetBytes: budget,
+                    modelBytes: planModelBytes,
+                    chargedBytesPerToken: chargedBytesPerToken,
+                    desiredContext: effective,
+                    useMtp: useMtp,
+                    extraReserveBytes: cache.reserveBytes)
+                plannedExpertSlots = cache.slots
+                plannedExpertPrefetch = cache.prefetch
+                FileLogger.shared.info(
+                    "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.prefetchCap)), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
+            }
+        }
+        expertStreaming = streamExperts
+        expertCacheSlots = plannedExpertSlots
+        expertPrefetch = plannedExpertPrefetch
         let kvBudget = plan.bindingKvBudgetBytes
         let bindingComputeBytes = plan.systemCap < plan.processCap
             ? plan.systemComputeBytes : plan.computeReserveBytes
@@ -594,8 +642,10 @@ final class LlamaInference: @unchecked Sendable {
         ctxParams.n_batch = UInt32(batchSize)
         // n_ubatch is the physical sub-batch llama.cpp actually decodes on the
         // GPU; match it to our logical batch so a full chunk is prefilled in one
-        // pass. n_batch must be >= n_ubatch, which holds since both equal batchSize.
-        ctxParams.n_ubatch = UInt32(batchSize)
+        // pass. n_batch must be >= n_ubatch, which holds since both equal
+        // batchSize. A streamed MoE with slots must use 1 (see ExpertStreamSpec).
+        ctxParams.n_ubatch = UInt32(ExpertStreamSpec.microBatch(
+            slots: plannedExpertSlots, batchSize: batchSize))
         let hwThreads = Int32(ProcessInfo.processInfo.activeProcessorCount)
         let useThreads = threads > 0 ? threads : max(1, hwThreads)
         ctxParams.n_threads = useThreads
@@ -607,6 +657,12 @@ final class LlamaInference: @unchecked Sendable {
         // cache lets seq_rm trim a divergent suffix so the shared prefix is reused.
         // The cost is the full per-token KV our memory budget already assumes.
         ctxParams.swa_full = true
+        // Fork expert slot cache. Per-context memory, so `recreateContext()`
+        // applies the same values; slots are 0 unless the model is a streamed
+        // MoE with a calibrated slice size (see ExpertStreamSpec).
+        ctxParams.expert_cache_slots = Int32(plannedExpertSlots)
+        ctxParams.expert_prefetch = plannedExpertPrefetch
+        ctxParams.expert_prefetch_cap = Int32(ExpertStreamSpec.prefetchCap)
 
         // Determine the number of MTP output slots. When mtpHeads is explicitly
         // set (non-zero), honour that. Otherwise query the model's GGUF metadata
@@ -675,7 +731,10 @@ final class LlamaInference: @unchecked Sendable {
         }
 
         let nSwa = Int(llama_model_n_swa(loadedModel))
-        FileLogger.shared.info("creating context (\(effective) tokens, batch \(batchSize) [fast prefill \(fastPrefill), kv slack \(kvSlack / (1024 * 1024)) MB], swa_window \(nSwa), swa_full on, mtp=\(wantMtp)) for '\(self.modelName)'")
+        let expertNote = expertCacheSlots > 0
+            ? ", expert slots \(expertCacheSlots)/layer ubatch 1 (prefill is per-token; see ExpertStreamSpec)"
+            : ""
+        FileLogger.shared.info("creating context (\(effective) tokens, batch \(batchSize) [fast prefill \(fastPrefill), kv slack \(kvSlack / (1024 * 1024)) MB], swa_window \(nSwa), swa_full on, mtp=\(wantMtp)\(expertNote)) for '\(self.modelName)'")
         guard let ctx = llama_init_from_model(loadedModel, ctxParams) else {
             FileLogger.shared.error("context creation returned NULL (ctx=\(effective), batch=\(batchSize))")
             let ctxMem = ByteCountFormatter.string(fromByteCount: Int64(chargedBytesPerToken * effective), countStyle: .memory)
@@ -957,11 +1016,17 @@ final class LlamaInference: @unchecked Sendable {
         var ctxParams = llama_context_default_params()
         ctxParams.n_ctx = UInt32(contextSize)
         ctxParams.n_batch = UInt32(batchSize)
-        ctxParams.n_ubatch = UInt32(batchSize)
+        ctxParams.n_ubatch = UInt32(ExpertStreamSpec.microBatch(
+            slots: expertCacheSlots, batchSize: batchSize))
         ctxParams.n_threads = threadCount
         ctxParams.n_threads_batch = threadCount
         // Keep the full SWA cache so prefix reuse (seq_rm) works — see init().
         ctxParams.swa_full = true
+        // Expert cache is per-context and must survive a recreate, or the first
+        // recreate would silently drop the streamed MoE back to mapping reads.
+        ctxParams.expert_cache_slots = Int32(expertCacheSlots)
+        ctxParams.expert_prefetch = expertPrefetch
+        ctxParams.expert_prefetch_cap = Int32(ExpertStreamSpec.prefetchCap)
         // Target stays a NORMAL context; give it the recurrent-state ring for
         // cheap draft rollback when MTP is requested (see init()).
         if useMtp {

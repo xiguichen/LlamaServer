@@ -142,11 +142,15 @@ twice, for two different kinds of memory:
   stay file-backed and reclaimable, so only KV, compute and (later) the expert
   cache are process memory.
 
-The fork's expert slot cache is not wired yet (`expert_cache_slots = 0`), so a
-streamed MoE reads every active expert through the mapping on demand: correct,
-but slow. The cache and its prefetch are the next app-side step; the fork's
-CPU-only expert path (expert matmuls on the CPU while the rest runs on Metal) is
-a known performance gap until its Metal transport lands.
+The expert slot cache is wired for `qwen4exp` only (`ExpertStreamSpec`): slots
+are funded from KV the context plan did not need, capped at 32 with prefetch cap
+4, and the reserve is re-applied on every context recreate. Slots force
+`n_ubatch = 1` because the fork aborts when one micro-batch needs more distinct
+experts than the cache holds. Other MoE archs keep `expert_cache_slots = 0`
+until their slice size is measured; they still stream through the mapping.
+Load, speed and memory of Qwen4 on iOS are **unmeasured**, and the fork's CPU
+expert path splits the Metal graph. See [`MOE-STREAMING.md`](MOE-STREAMING.md)
+for the measurement record and the remaining gaps.
 
 **Measured 2026-11-08 (8 GiB tier):**
 

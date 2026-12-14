@@ -19,6 +19,7 @@ No local Xcode build or test runs — use CI (`docs/CI.md`). Run
 | [`docs/STACK.md`](docs/STACK.md) | upstream links and versions (model card, llama.cpp, Telegraph, XcodeGen) or pointing a client at the server |
 | [`docs/ENGINE.md`](docs/ENGINE.md) | touching `LlamaInference.swift`: MTP rounds, sampling, generation loop/timings, context recreate, decode-failure recovery |
 | [`docs/MEMORY.md`](docs/MEMORY.md) | touching KV cache, context sizing/clamping, YaRN, or the memory budget |
+| [`docs/MOE-STREAMING.md`](docs/MOE-STREAMING.md) | loading Qwen4-35B-A3B / a MoE larger than RAM: expert slots, ubatch 1, remaining gaps |
 | [`docs/TOOL-CALLS.md`](docs/TOOL-CALLS.md) | touching tool prompts, parsing, streaming filters, thinking switches — or debugging a turn that fails to call a tool |
 | [`docs/SMALL-MODEL.md`](docs/SMALL-MODEL.md) | running `qwen3.5:4b`, or an agent announces a tool and stops |
 | [`docs/API.md`](docs/API.md) | touching request/response types, token limits, `stop`, `enable_thinking`, OpenAI field presence |
