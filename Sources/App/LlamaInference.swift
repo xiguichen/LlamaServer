@@ -208,12 +208,33 @@ final class LlamaInference: @unchecked Sendable {
         return String(cString: buf)
     }
 
+    /// Total bytes of the shard set that starts at `path`.
+    ///
+    /// The selected file can be a metadata-only shard (Qwen4's shard 1 is), so
+    /// its own size cannot be used for admission. Every sibling with the same
+    /// prefix and shard count is summed; a missing shard is counted and logged
+    /// because llama.cpp will refuse the load until the set is complete.
+    private static func modelSetSize(path: String) -> (bytes: Int, present: Int, expected: Int) {
+        let url = URL(fileURLWithPath: path)
+        let own = (try? FileManager.default.attributesOfItem(atPath: path))
+            .flatMap { ($0[.size] as? NSNumber)?.intValue } ?? 0
+        guard let shard = GGUFShardSpec.parse(fileName: url.lastPathComponent) else {
+            return (own, 1, 1)
+        }
+        var total = 0
+        var present = 0
+        for name in GGUFShardSpec.shardNames(shard) {
+            let sibling = url.deletingLastPathComponent().appendingPathComponent(name).path
+            if let size = (try? FileManager.default.attributesOfItem(atPath: sibling))
+                .flatMap({ ($0[.size] as? NSNumber)?.intValue }) {
+                total += size
+                present += 1
+            }
+        }
+        return (total > 0 ? total : own, present, shard.count)
+    }
+
     /// Metadata-only load (`no_alloc`): the model's total size across shards and
-    /// its expert count, without committing a single weight. Needed *before*
-    /// the real load because a sharded MoE's first shard can fit physical RAM
-    /// while the model does not, and the expert tensors must be kept on the CPU
-    /// from the start — a GPU buffer allocated for a 33GB expert set cannot be
-    /// reclaimed after the fact.
     private static func probeModel(path: String, useMtp: Bool) -> (bytes: Int, experts: Int, arch: String?)? {
         var params = llama_model_default_params()
         params.no_alloc = true
@@ -365,12 +386,17 @@ final class LlamaInference: @unchecked Sendable {
         // loader cannot silently fall back to a resident read of that size; the
         // post-load check is the one that decides whether the *model* (all
         // shards, not this file) fits.
-        let modelFileBytes: Int
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: modelPath),
-           let size = (attrs[.size] as? NSNumber)?.intValue {
-            modelFileBytes = size
-        } else {
-            modelFileBytes = 0
+        let modelSet = Self.modelSetSize(path: modelPath)
+        let modelFileBytes = modelSet.bytes
+        if modelSet.expected > 1 {
+            let f = ByteCountFormatter.string(fromByteCount: Int64(modelSet.bytes), countStyle: .file)
+            if modelSet.present < modelSet.expected {
+                FileLogger.shared.warn(
+                    "sharded model: only \(modelSet.present) of \(modelSet.expected) shard files are present (\(f)); the load will fail until all are downloaded")
+            } else {
+                FileLogger.shared.info(
+                    "sharded model: \(modelSet.expected) shard files, \(f) total")
+            }
         }
         let admission = MemoryBudget.modelAdmission(
             fileBytes: modelFileBytes,
@@ -430,8 +456,12 @@ final class LlamaInference: @unchecked Sendable {
             }
         }
         if cpuOnlyExperts {
+            // The fork measured with `-nr`: without this, CPU_REPACK copies the
+            // expert set into RAM (about 17GB for Qwen4) instead of leaving it
+            // mapped, which is exactly the memory the stream avoids.
+            modelParams.use_extra_bufts = false
             FileLogger.shared.info(
-                "MoE experts pinned to the CPU (host-mapped) so streamed expert weights stay out of GPU buffers")
+                "MoE experts pinned to the CPU (host-mapped) so streamed expert weights stay out of GPU buffers; weight repacking off")
         }
         // llama.cpp b11557 defaults load_mtp=false and skips the NextN/MTP
         // tensors at load (TENSOR_SKIP); building an MTP draft context on a

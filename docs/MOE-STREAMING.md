@@ -17,16 +17,20 @@ experts, 8 active. Fork breakdown (HANDOFF):
 
 ## What the app does now
 
-1. **Admission** (`MemoryBudget.modelAdmission`): a file over the per-process
-   budget is pinned to `LLAMA_LOAD_MODE_MMAP`; a file over physical RAM is
-   attempted only as a mapping (`streamed`).
+1. **Admission** (`MemoryBudget.modelAdmission`): the size is the **whole shard
+   set** in the directory, not the selected file — Qwen4's shard 1 is
+   metadata-only. A set over the per-process budget is pinned to
+   `LLAMA_LOAD_MODE_MMAP`; a set over physical RAM is attempted only as a
+   mapping (`streamed`). Missing shards are logged; llama.cpp refuses the load
+   until the set is complete.
 2. **Probe** (`no_alloc` metadata-only load): before the real load, read the
    model's total size across shards and its expert count, because a sharded
    model's first shard can fit RAM while the whole model does not.
 3. **CPU experts**: when the probed model exceeds physical RAM, `*_exps` is
-   overridden to the CPU buffer type (the fork's `--cpu-moe`), so `n_gpu_layers
-   = 999` never allocates a GPU buffer for the expert set. The experts stay host
-   weights read through the mapping.
+   overridden to the CPU buffer type (the fork's `--cpu-moe`) and weight
+   repacking is turned off (`-nr`: CPU_REPACK would copy ~17 GB of experts into
+   RAM). `n_gpu_layers = 999` then never allocates a GPU buffer for the expert
+   set; the experts stay host weights read through the mapping.
 4. **Post-load check**: `llama_model_size` (all shards) over physical RAM is
    admitted only when the GGUF reports MoE experts (`*.expert_count > 1`).
    A dense model this size is freed and refused with its total size.
@@ -75,6 +79,9 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    `expert_cache_slots = 0`.
 6. **Other MoE architectures** stay at 0 slots until their slice cost is
    measured; they still stream through the mapping.
+7. **Shard downloads.** The UI downloads one URL at a time, so a split model
+   needs each shard URL entered separately; all three must land in the same
+   Models directory. A repo/quant picker is not implemented.
 
 ## Rules for changing this
 

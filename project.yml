@@ -148,6 +148,8 @@ targets:
         createIntermediateGroups: true
       - path: Sources/App/ExpertStreamSpec.swift
         createIntermediateGroups: true
+      - path: Sources/App/GGUFShardSpec.swift
+        createIntermediateGroups: true
       - path: Sources/App/FileLogger.swift
         createIntermediateGroups: true
       - path: Sources/App/LogRouter.swift
