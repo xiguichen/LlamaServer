@@ -70,12 +70,13 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 
 1. **Metal transport.** The app side is wired: *Device expert cache (MoE)* sets
    `moe_cache_size` from the same slot plan, zeroes the CPU slots, and restores
-   batched prefill (`n_ubatch = batchSize`). What is still missing is the fork's
-   read-ahead: `llama_moe_cache` uploads on demand only (`plan_prefetch` is
-   written and tested in `llama-moe-cache-lru.h` but not called from
-   `llama_moe_cache::copy`), and the app prefetch toggle is not wired to it.
-   Demand-only is expected to work; its speed on a phone is **unmeasured**.
-   Next: a device A/B of the toggle, then wire the fork planner.
+   batched prefill (`n_ubatch = batchSize`). The fork now also builds the next
+   cached layer's router logits and calls `plan_prefetch` from the cache copy
+   callback (`moe_cache_prefetch`, default off), but its reader is still
+   synchronous, so a read-ahead blocks the callback; and the app does not set
+   `moe_cache_prefetch` yet. Demand-only is expected to work; its speed on a
+   phone is **unmeasured**. Next: the fork's async reader queue, then a device
+   A/B of the toggle with and without prefetch.
 2. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
 3. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
