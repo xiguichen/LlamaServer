@@ -948,6 +948,12 @@ final class LlamaInference: @unchecked Sendable {
         p.n_batch = 8
         p.n_ubatch = 8
         p.n_rs_seq = 0
+        // Warm the Metal pipelines, not the expert stream: a 2GB slot cache
+        // allocated here would be freed again before the real context and only
+        // raise the transient peak.
+        p.expert_cache_slots = 0
+        p.expert_prefetch = false
+        p.expert_prefetch_cap = 0
         guard let ctx = llama_init_from_model(model, p) else {
             FileLogger.shared.warn("metal pre-warm: tiny context creation returned NULL; skipping warmup")
             return
