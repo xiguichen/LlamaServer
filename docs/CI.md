@@ -9,20 +9,21 @@ All jobs run on `xcode-27` (macOS 27 → iOS 27 SDK).
 ## Build & test
 
 - CI triggers on `push` to `main` or `master`, and on `pull_request`.
-- Manual runs: `workflow_dispatch` input `llama_tag` (default: `b11557`).
+- Manual runs: `workflow_dispatch` input `llama_tag` (default: `latest`; any fork release tag also works).
 
 ### Build job
 
 1. Checkout repo.
 2. Select latest-stable Xcode.
 3. Install `xcodegen` via `brew`.
-4. Cache `vendor/llama.xcframework` keyed by tag + `fetch-llama-xcframework.sh` hash.
-5. Fetch if miss.
-6. Run `xcodegen generate` (project defined in `project.yml`; never edit `.xcodeproj` directly).
-7. `xcodebuild -resolvePackageDependencies`.
-8. Build Release for `iphoneos`, unsigned (`CODE_SIGNING_ALLOWED=NO`).
-9. Package with `scripts/package-ipa.sh` (ad-hoc signature + entitlements).
-10. Upload artifact `LlamaServer-unsigned-ipa`.
+4. Resolve the llama.cpp release tag (`latest` → the fork's `VERSION` asset).
+5. Cache `vendor/llama.xcframework` keyed by resolved tag + `fetch-llama-xcframework.sh` hash.
+6. Fetch if miss.
+7. Run `xcodegen generate` (project defined in `project.yml`; never edit `.xcodeproj` directly).
+8. `xcodebuild -resolvePackageDependencies`.
+9. Build Release for `iphoneos`, unsigned (`CODE_SIGNING_ALLOWED=NO`).
+10. Package with `scripts/package-ipa.sh` (ad-hoc signature + entitlements).
+11. Upload artifact `LlamaServer-unsigned-ipa`.
 
 ### Test job
 
@@ -43,7 +44,7 @@ The test job must pass before the build job runs.
 ## CI notes
 
 - **No `Package.swift`.** Project is defined in `project.yml` (XcodeGen). Always edit `project.yml`; CI regenerates it and it is never committed.
-- `vendor/llama.xcframework` is prebuilt, fetched by `bash scripts/fetch-llama-xcframework.sh`, pinned to tag `b11557`. There is no local llama.cpp compilation.
+- `vendor/llama.xcframework` is prebuilt, fetched by `bash scripts/fetch-llama-xcframework.sh` from the `xiguichen/llama.cpp` fork's latest release (or a tag via `LLAMA_TAG`). There is no local llama.cpp compilation.
 - The framework download is cached across runs by release tag + script hash.
 
 ## Local development

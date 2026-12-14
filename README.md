@@ -1,7 +1,7 @@
 # LlamaServer (iOS)
 
 Run a local LLM on your iPhone and serve it to your LAN over an **OpenAI-compatible
-HTTP API**. Built around [llama.cpp](https://github.com/ggml-org/llama.cpp).
+HTTP API**. Built around [llama.cpp](https://github.com/xiguichen/llama.cpp) (fork).
 
 - **No Mac required to build.** The app is built in **GitHub Actions** on a macOS
   runner and produces an **unsigned `.ipa`**.
@@ -24,8 +24,9 @@ iOS sandboxes apps and does **not** allow launching a separate server *binary*
 executable, this app:
 
 1. **Links llama.cpp as a framework** (`llama.xcframework`) directly into the app.
-   The framework is the **official prebuilt** artifact downloaded from llama.cpp's
-   GitHub releases (no local compilation).
+   The framework is a **prebuilt** artifact downloaded from the
+   [xiguichen/llama.cpp](https://github.com/xiguichen/llama.cpp) fork's releases
+   (no local compilation).
 2. Runs an **in-process HTTP server** ([Telegraph](https://github.com/Building42/Telegraph))
    that wraps llama inference and exposes the OpenAI API.
 
@@ -131,7 +132,7 @@ Sources/App/
   NetworkInfo.swift               LAN IPv4 discovery
   Info.plist                      App metadata + file sharing + local-network usage
 scripts/
-  fetch-llama-xcframework.sh      Downloads official prebuilt llama.xcframework -> vendor/
+  fetch-llama-xcframework.sh      Downloads the fork's prebuilt llama.xcframework -> vendor/
   package-ipa.sh                  Wraps the .app into an unsigned .ipa
   upload-ipa.sh                   Pushes the latest CI .ipa onto the phone (Files -> tap -> AltStore)
 .github/workflows/build.yml       CI: build -> unsigned .ipa artifact
@@ -143,9 +144,9 @@ scripts/
 
 1. Push this repo to GitHub.
 2. Go to **Actions → "Build unsigned IPA" → Run workflow** (or just push to `main`).
-   - Optionally set the `llama.cpp` tag (defaults to `b11557`). It must be a release
-     that publishes an `xcframework.zip` asset — see
-     <https://github.com/ggml-org/llama.cpp/releases>.
+   - Optionally set the `llama.cpp` tag (defaults to `latest`). Use a release tag
+     from the [fork's releases](https://github.com/xiguichen/llama.cpp/releases),
+     or `latest` to follow the newest one.
 3. When it finishes, download the **`LlamaServer-unsigned-ipa`** artifact. It
    contains `LlamaServer-unsigned.ipa`.
 
@@ -227,7 +228,7 @@ verified running on a real device. Remaining caveats:
    device behaviour has to be checked by installing a build and reading its logs
    ([over HTTP](#getting-the-logs-off-the-device) or in the app).
 2. **llama.cpp API drift.** `Sources/App/LlamaInference.swift` is written against the
-   pinned tag **`b11557`** C API. If you change `LLAMA_TAG` in
+   fork's C API. If you change `LLAMA_TAG` in
    `scripts/fetch-llama-xcframework.sh` and the build fails, adjust that file.
 3. **Plain HTTP.** The server has no TLS — only expose it on trusted local networks.
 4. **`UIBackgroundModes: audio`** is a placeholder to reduce suspension; iOS still
@@ -238,5 +239,5 @@ verified running on a real device. Remaining caveats:
 - [x] Model library: list / select / import / **download from URL**.
 - [x] Streaming responses (SSE) for `/v1/chat/completions`.
 - [ ] Persist the last-used model and settings.
-- [x] Pin a specific `llama.cpp` release tag (`b11557`, prebuilt xcframework).
+- [x] Consume the iOS fork's prebuilt `llama.xcframework` (`LLAMA_TAG=latest`).
 - [ ] Optional bearer-token auth for the API.

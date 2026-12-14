@@ -91,7 +91,7 @@ the fastest way to re-derive the KV budget.
 
 | Framework | Link | Version we use | Wired in |
 |---|---|---|---|
-| **llama.cpp** | <https://github.com/ggml-org/llama.cpp> | tag `b11557` | `scripts/fetch-llama-xcframework.sh` → `vendor/llama.xcframework` (gitignored), linked in `project.yml` |
+| **llama.cpp** | <https://github.com/xiguichen/llama.cpp> | latest fork release (`VERSION` asset) | `scripts/fetch-llama-xcframework.sh` → `vendor/llama.xcframework` (gitignored), linked in `project.yml` |
 | **Telegraph** | <https://github.com/Building42/Telegraph> | SwiftPM `from: "0.30.0"` (no lockfile is committed) | `project.yml` → `packages:` |
 | **XcodeGen** | <https://github.com/yonaskolb/XcodeGen> | whatever `brew install xcodegen` resolves | `.github/workflows/build.yml` → `xcodegen generate` |
 
@@ -99,7 +99,7 @@ the fastest way to re-derive the KV budget.
 
 The whole engine runs in-process: `import llama`, no separate server binary.
 
-- **Pinned release asset:** <https://github.com/ggml-org/llama.cpp/releases/download/b11557/llama-b11557-xcframework.zip>
+- **Release asset:** `https://github.com/xiguichen/llama.cpp/releases/download/<tag>/llama-<tag>-xcframework.zip`, plus its `.sha256` and a `VERSION` file (tag of the newest release). `LLAMA_TAG=latest` (the default) resolves through `VERSION`, so no API call and no token are needed. Set `LLAMA_TAG` to a concrete tag for a reproducible build; `latest` follows every fork release.
 - **Headers we compile against:** `vendor/llama.xcframework/ios-arm64/llama.framework/Headers/llama.h`
 - **Used for:** GGUF model loading, the Metal backend, tokenize/decode/sample,
   the KV cache, MTP/nextn hidden states (`llama_set_embeddings_nextn`), and

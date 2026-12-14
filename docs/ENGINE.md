@@ -257,9 +257,11 @@ next `llama_model_load_from_file` to return NULL (OOM).
 
 ### Vendored llama.cpp
 
-`LLAMA_TAG` in `scripts/fetch-llama-xcframework.sh` must point to a llama.cpp
-release that publishes an `xcframework.zip` asset. Changing it may require
-adapting `Sources/App/LlamaInference.swift` for API drift.
+`LLAMA_TAG` in `scripts/fetch-llama-xcframework.sh` defaults to `latest`, which
+resolves through the `VERSION` asset of the newest
+[xiguichen/llama.cpp](https://github.com/xiguichen/llama.cpp) release. It can
+also be set to a concrete tag. Changing the tag may require adapting
+`Sources/App/LlamaInference.swift` for API drift.
 
 ## Startup
 

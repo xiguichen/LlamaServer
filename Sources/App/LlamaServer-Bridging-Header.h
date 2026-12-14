@@ -1,8 +1,9 @@
 // LlamaServer-Bridging-Header.h
 //
 // Objective-C / C bridging header exposing the C++ MTP shim wrappers
-// (implemented in LlamaExtShim.cpp) to Swift. See LlamaExtShim.cpp for why a
-// shim is needed (the underlying llama.cpp helpers are C++-mangled).
+// (implemented in LlamaExtShim.cpp) to Swift. The underlying llama.cpp helpers
+// are public C functions; the shim only adapts the context to `void *` and adds
+// thin `extern "C"` wrappers.
 //
 // The context is passed as `void *` so Swift can hand over an OpaquePointer
 // (bridged as UnsafeMutableRawPointer) without a type clash against the

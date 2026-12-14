@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       llama_tag:
-        description: "llama.cpp release tag with an xcframework.zip asset (e.g. b11557)"
+        description: "Fork release tag with an xcframework.zip asset, or latest (e.g. b13135)"
         required: false
-        default: "b11557"
+        default: "latest"
 
 permissions:
   contents: read
@@ -47,8 +47,9 @@ jobs:
   build:
     runs-on: xcode-27
     env:
+      LLAMA_REPO: xiguichen/llama.cpp
       # Override on a manual run via the workflow input above.
-      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'b11557' }}
+      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'latest' }}
 
     steps:
       - name: Checkout
@@ -62,15 +63,27 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Resolve llama.cpp release tag
+        id: llama
+        run: |
+          tag="${LLAMA_TAG}"
+          if [ "$tag" = "latest" ]; then
+            tag="$(curl -fsSL --retry 3 "https://github.com/${LLAMA_REPO}/releases/latest/download/VERSION")"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Using llama.cpp $tag from $LLAMA_REPO"
+
       - name: Cache llama.xcframework
         id: cache-llama
         uses: actions/cache@v4
         with:
           path: vendor/llama.xcframework
-          key: llama-xcframework-${{ env.LLAMA_TAG }}-${{ hashFiles('scripts/fetch-llama-xcframework.sh') }}
+          key: llama-xcframework-${{ steps.llama.outputs.tag }}-${{ hashFiles('scripts/fetch-llama-xcframework.sh') }}
 
       - name: Fetch prebuilt llama.xcframework
         if: steps.cache-llama.outputs.cache-hit != 'true'
+        env:
+          LLAMA_TAG: ${{ steps.llama.outputs.tag }}
         run: bash scripts/fetch-llama-xcframework.sh
 
       - name: Generate Xcode project

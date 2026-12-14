@@ -43,7 +43,7 @@ make the pre-commit hook enforce it.
 ## CI notes
 
 - **No `Package.swift`.** The project is defined in `project.yml` (XcodeGen). Always edit `project.yml`, never the `.xcodeproj`; CI regenerates it and it is never committed.
-- `vendor/llama.xcframework` is prebuilt, fetched by `bash scripts/fetch-llama-xcframework.sh`, pinned to tag `b11557`. There is no local llama.cpp compilation.
+- `vendor/llama.xcframework` is prebuilt, fetched by `bash scripts/fetch-llama-xcframework.sh` from the `xiguichen/llama.cpp` fork's latest release (or a tag via `LLAMA_TAG`). There is no local llama.cpp compilation.
 - The framework download is cached across runs by release tag + script hash.
 
 ## Architecture
