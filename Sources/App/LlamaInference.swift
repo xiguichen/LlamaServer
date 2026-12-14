@@ -289,7 +289,7 @@ final class LlamaInference: @unchecked Sendable {
         }
     }
 
-    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false) throws {
+    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
         // Backend init is idempotent across instances within a process. Timed
@@ -682,7 +682,8 @@ final class LlamaInference: @unchecked Sendable {
             let cache = ExpertStreamSpec.plan(
                 kvBudgetBytes: plan.bindingKvBudgetBytes,
                 contextBytes: plan.contextSize * chargedBytesPerToken,
-                bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot)
+                bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
+                prefetch: useExpertPrefetch)
             if cache.slots > 0 {
                 plan = KVCacheSpec.contextPlan(
                     budgetBytes: budget,

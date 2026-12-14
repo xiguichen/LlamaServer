@@ -21,7 +21,8 @@ enum EngineConfigSpec {
                          kvCacheType: String,
                          yarnLongContext: Bool,
                          useMtp: Bool,
-                         deviceExpertCache: Bool) -> String {
-        "\(modelPath)|\(contextSize)|\(kvCacheType)|\(yarnLongContext)|\(useMtp)|\(deviceExpertCache)"
+                         deviceExpertCache: Bool,
+                         expertPrefetch: Bool) -> String {
+        "\(modelPath)|\(contextSize)|\(kvCacheType)|\(yarnLongContext)|\(useMtp)|\(deviceExpertCache)|\(expertPrefetch)"
     }
 }

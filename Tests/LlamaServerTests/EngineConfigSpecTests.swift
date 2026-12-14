@@ -14,10 +14,11 @@ final class EngineConfigSpecTests: XCTestCase {
                      kv: String = "q8_0",
                      yarn: Bool = true,
                      deviceCache: Bool = false,
+                     prefetch: Bool = true,
                      path: String = "m.gguf") -> String {
         EngineConfigSpec.cacheKey(modelPath: path, contextSize: ctx,
                                   kvCacheType: kv, yarnLongContext: yarn, useMtp: mtp,
-                                  deviceExpertCache: deviceCache)
+                                  deviceExpertCache: deviceCache, expertPrefetch: prefetch)
     }
 
     func testTogglingMtpChangesCacheKey() {
@@ -38,6 +39,8 @@ final class EngineConfigSpecTests: XCTestCase {
         XCTAssertFalse(base == key(false, path: "other.gguf"), "model path must be part of the key")
         XCTAssertFalse(base == key(false, deviceCache: true),
                        "device expert cache must be part of the key, else the toggle is ignored on restart")
+        XCTAssertFalse(base == key(false, prefetch: false),
+                       "expert prefetch must be part of the key, else the A/B measures one setting twice")
     }
 
     func testModelPathStaysKeyPrefix() {

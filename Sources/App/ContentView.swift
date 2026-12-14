@@ -140,6 +140,9 @@ struct ContentView: View {
             Toggle("Device expert cache (MoE)", isOn: $viewModel.useDeviceExpertCache)
                 .disabled(viewModel.isRunning || viewModel.isBusy)
                 .font(.caption)
+            Toggle("Expert read-ahead (MoE)", isOn: $viewModel.useExpertPrefetch)
+                .disabled(viewModel.isRunning || viewModel.isBusy)
+                .font(.caption)
             Picker("KV cache", selection: $viewModel.kvCacheType) {
                 ForEach(KVCacheType.allCases, id: \.rawValue) { type in
                     Text(type.rawValue).tag(type.rawValue)

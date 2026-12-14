@@ -53,9 +53,10 @@ experts, 8 active. Fork breakdown (HANDOFF):
    on the GPU; CPU slots are then 0. `n_ubatch` returns to `batchSize` because
    the cache skips a layer whose micro-batch selects more experts than it holds
    instead of aborting, which restores batched prefill. This is the app half of
-   the fork's Metal transport. It also sets `moe_cache_prefetch` (same
-   `ExpertStreamSpec` prefetch flag, cap from the plan's slot count) against the
-   b13137 xcframework, which carries the param. The fork queues those reads
+   the fork's Metal transport. *Expert read-ahead (MoE)* sets
+   `moe_cache_prefetch` (cap from the plan's slot count) against the b13137
+   xcframework, which carries the param; it is in the engine cache key, so
+   flipping it reloads instead of reusing the old context. The fork queues those reads
    without blocking and flushes them before the next layer's plan, so a wrong
    prediction costs a slot, not a stall. The reader's staging ring (32 × 2 MiB
    per device) lives inside the 256 MB safety margin, not in the slot budget.
@@ -111,9 +112,11 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    context once the first run stays alive. The plan clamps any context the
    budget cannot back.
 3. For the Metal path, enable *Device expert cache (MoE)* before starting. The
-   log should then show `expert cache: device … MB in a Metal bank` and
-   `creating context (… device expert cache …)`, and **not** `expert slots`.
-   Leave it off to compare against the CPU-slot path.
+   log should then show `expert cache: device … MB in a Metal bank), prefetch
+   …` and `creating context (… device expert cache …)`, and **not** `expert
+   slots`. Leave it off to compare against the CPU-slot path. *Expert read-ahead
+   (MoE)* is the A/B: run the same prompt with it on and off at the same
+   context — the fork logs `read ahead = N` in its cache stats.
 4. The log should show, in order: `sharded model: 3 shard files`, `model probe:
    … across all shards`, `MoE experts pinned to the CPU`, the expert cache line,
    `creating context (… ubatch … …)`, `context ready`.
