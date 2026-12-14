@@ -94,6 +94,13 @@ final class ExpertStreamSpecTests: XCTestCase {
         XCTAssertTrue(matches("blk.3.ffn_up_exps.bias"))
     }
 
+    func testPrefetchCapNeverExceedsTheCache() {
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 0), 0)
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 2), 1)
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 8), 4)
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 32), 4)
+    }
+
     func testExpertsArePinnedOnlyWhenTheModelCannotFit() {
         let gb = 1024 * 1024 * 1024
         XCTAssertTrue(ExpertStreamSpec.pinsExpertsToCPU(modelBytes: 33 * gb, physicalRAM: 12 * gb))

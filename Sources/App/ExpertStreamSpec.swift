@@ -28,6 +28,13 @@ enum ExpertStreamSpec {
     /// Fork default `min(4, slots/2)`; 4 was the best measured cap.
     static let prefetchCap = 4
 
+    /// Per-layer read-ahead cap for a given slot count. The fork's own default
+    /// is `min(4, slots/2)`; never queue more experts than the cache can make
+    /// room for.
+    static func resolvedPrefetchCap(slots: Int) -> Int {
+        slots > 0 ? min(prefetchCap, max(1, slots / 2)) : 0
+    }
+
     /// Fork pattern (`LLM_FFN_EXPS_REGEX`): every routed-expert weight.
     static let expertTensorPattern = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps"
 

@@ -676,7 +676,7 @@ final class LlamaInference: @unchecked Sendable {
                 plannedExpertSlots = cache.slots
                 plannedExpertPrefetch = cache.prefetch
                 FileLogger.shared.info(
-                    "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.prefetchCap)), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
+                    "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots))), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
             }
         }
         expertStreaming = streamExperts
@@ -764,7 +764,8 @@ final class LlamaInference: @unchecked Sendable {
         // MoE with a calibrated slice size (see ExpertStreamSpec).
         ctxParams.expert_cache_slots = Int32(plannedExpertSlots)
         ctxParams.expert_prefetch = plannedExpertPrefetch
-        ctxParams.expert_prefetch_cap = Int32(ExpertStreamSpec.prefetchCap)
+        ctxParams.expert_prefetch_cap = Int32(
+            ExpertStreamSpec.resolvedPrefetchCap(slots: plannedExpertSlots))
 
         // Determine the number of MTP output slots. When mtpHeads is explicitly
         // set (non-zero), honour that. Otherwise query the model's GGUF metadata
@@ -1128,7 +1129,8 @@ final class LlamaInference: @unchecked Sendable {
         // recreate would silently drop the streamed MoE back to mapping reads.
         ctxParams.expert_cache_slots = Int32(expertCacheSlots)
         ctxParams.expert_prefetch = expertPrefetch
-        ctxParams.expert_prefetch_cap = Int32(ExpertStreamSpec.prefetchCap)
+        ctxParams.expert_prefetch_cap = Int32(
+            ExpertStreamSpec.resolvedPrefetchCap(slots: expertCacheSlots))
         // Target stays a NORMAL context; give it the recurrent-state ring for
         // cheap draft rollback when MTP is requested (see init()).
         if useMtp {
