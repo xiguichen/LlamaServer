@@ -87,15 +87,17 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    `expert_cache_slots = 0` and `moe_cache_size = 0`.
 6. **Other MoE architectures** stay at 0 slots until their slice cost is
    measured; they still stream through the mapping.
-7. **Shard downloads.** The UI downloads one URL at a time, so a split model
-   needs each shard URL entered separately; all three must land in the same
-   Models directory. A repo/quant picker is not implemented.
+7. **Shard downloads.** One shard URL now pulls the whole set and skips
+   shards already in `Models/` (`ShardDownloadSpec`), so Qwen4 needs one paste,
+   not three. An interrupted set resumes by entering the URL again; iOS
+   terminating the app mid-set does not continue the remaining shards by itself.
+   A repo/quant picker is still not implemented.
 
 ## How to try it on a device
 
-1. Put all shard files from the repo in the same Models directory (the app
-   downloads one URL at a time), then select **any** shard; llama.cpp loads the
-   set. Missing shards are named in the log.
+1. Put all shard files from the repo in the same Models directory (one shard URL
+   downloads the whole set, or copy them in via Files), then select **any**
+   shard; llama.cpp loads the set. Missing shards are named in the log.
 2. Start conservatively: a small context (32k) and MTP off, then raise the
    context once the first run stays alive. The plan clamps any context the
    budget cannot back.

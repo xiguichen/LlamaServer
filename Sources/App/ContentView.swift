@@ -108,7 +108,7 @@ struct ContentView: View {
         } header: {
             Text("Download from URL")
         } footer: {
-            Text("Downloads continue when the screen locks or the app is backgrounded — you don't need to keep the screen on.")
+            Text("Downloads continue when the screen locks or the app is backgrounded — you don't need to keep the screen on. One URL of a split model downloads every shard; shards already present are skipped, so entering the URL again resumes an interrupted set.")
         }
     }
 
