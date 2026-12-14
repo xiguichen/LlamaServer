@@ -239,7 +239,11 @@ final class LlamaInference: @unchecked Sendable {
         var params = llama_model_default_params()
         params.no_alloc = true
         params.load_mtp = useMtp
-        params.load_mode = LLAMA_LOAD_MODE_MMAP
+        // no_alloc is the memory-fit pass: the loader asserts that a mapped
+        // context is never combined with no_alloc ("GGML_ASSERT(!ml.no_alloc)"
+        // when a host-pointer buffer would wrap the mapping), so the probe must
+        // not map. It still reads every shard's metadata and tensor table.
+        params.load_mode = LLAMA_LOAD_MODE_NONE
         guard let model = llama_model_load_from_file(path, params) else { return nil }
         defer { llama_model_free(model) }
         return (Int(llama_model_size(model)),

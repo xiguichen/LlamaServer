@@ -23,9 +23,10 @@ experts, 8 active. Fork breakdown (HANDOFF):
    `LLAMA_LOAD_MODE_MMAP`; a set over physical RAM is attempted only as a
    mapping (`streamed`). Missing shards are logged; llama.cpp refuses the load
    until the set is complete.
-2. **Probe** (`no_alloc` metadata-only load): before the real load, read the
-   model's total size across shards and its expert count, because a sharded
-   model's first shard can fit RAM while the whole model does not.
+2. **Probe** (`no_alloc`, mmap off — the loader asserts that pairing):
+   before the real load, read the model's total size across shards and its
+   expert count, because a sharded model's first shard can fit RAM while the
+   whole model does not.
 3. **CPU experts**: when the probed model exceeds physical RAM, `*_exps` is
    overridden to the CPU buffer type (the fork's `--cpu-moe`) and weight
    repacking is turned off (`-nr`: CPU_REPACK would copy ~17 GB of experts into
@@ -82,6 +83,21 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 7. **Shard downloads.** The UI downloads one URL at a time, so a split model
    needs each shard URL entered separately; all three must land in the same
    Models directory. A repo/quant picker is not implemented.
+
+## How to try it on a device
+
+1. Put all shard files from the repo in the same Models directory (the app
+   downloads one URL at a time), then select **any** shard; llama.cpp loads the
+   set. Missing shards are named in the log.
+2. Start conservatively: a small context (32k) and MTP off, then raise the
+   context once the first run stays alive. The plan clamps any context the
+   budget cannot back.
+3. The log should show, in order: `sharded model: 3 shard files`, `model probe:
+   … across all shards`, `MoE experts pinned to the CPU`, `expert cache: …
+   slots/layer`, `creating context (… ubatch 1 …)`, `context ready`.
+4. A load that returns NULL is recoverable (the app reports it); a jetsam is
+   not. If the load dies, record the last log lines — they say whether the
+   probe, the expert placement or the context failed.
 
 ## Rules for changing this
 
