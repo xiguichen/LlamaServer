@@ -31,6 +31,14 @@ No local Xcode build or test runs — use CI (`docs/CI.md`). Run
 | [`.github/workflows/build.yml`](.github/workflows/build.yml) | CI configuration: test & build jobs (xcode-27 runner, xcodegen + xcodebuild)
 
 
+## Commit & push cadence
+
+Work in small steps, one logical change per commit. After each step: update the
+owning doc (`docs/MOE-STREAMING.md`, `docs/ENGINE.md`, …) with what changed and
+what the next step is, then commit and `git push` before starting the next step.
+Do not batch several steps into one commit, and do not leave a finished step
+uncommitted. A step that cannot be verified says so in its doc line.
+
 ## Build & test
 
 Local Xcode build/test is not possible. Push and let CI run; use the wrappers —
