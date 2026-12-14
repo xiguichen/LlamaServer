@@ -53,7 +53,11 @@ experts, 8 active. Fork breakdown (HANDOFF):
    on the GPU; CPU slots are then 0. `n_ubatch` returns to `batchSize` because
    the cache skips a layer whose micro-batch selects more experts than it holds
    instead of aborting, which restores batched prefill. This is the app half of
-   the fork's Metal transport; the fork's prefetch is still unwired.
+   the fork's Metal transport. The fork's read-ahead is wired (`moe_cache_prefetch`,
+   default off) and non-blocking since 2026-12-14, but the app does not set it
+   yet: it needs an xcframework release that carries the param, and a wrong
+   prediction then evicts a good slot. The reader's staging ring (32 × 2 MiB per
+   device) lives inside the 256 MB safety margin, not in the slot budget.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested): leftover KV after
 context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
@@ -70,13 +74,14 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 
 1. **Metal transport.** The app side is wired: *Device expert cache (MoE)* sets
    `moe_cache_size` from the same slot plan, zeroes the CPU slots, and restores
-   batched prefill (`n_ubatch = batchSize`). The fork now also builds the next
-   cached layer's router logits and calls `plan_prefetch` from the cache copy
-   callback (`moe_cache_prefetch`, default off), but its reader is still
-   synchronous, so a read-ahead blocks the callback; and the app does not set
-   `moe_cache_prefetch` yet. Demand-only is expected to work; its speed on a
-   phone is **unmeasured**. Next: the fork's async reader queue, then a device
-   A/B of the toggle with and without prefetch.
+   batched prefill (`n_ubatch = batchSize`). The fork builds the next cached
+   layer's router logits, calls `plan_prefetch`, and since 2026-12-14 queues the
+   reads without blocking the copy callback (`moe_cache_prefetch`, default off;
+   flushed before the next layer's plan). It is compile-checked on the CPU
+   backend only: the reader has no test and nothing has run on a device, so
+   whether the read-ahead wins or loses on a phone is **unknown**. Next: a
+   CPU-backend integration test of the reader, an xcframework release with the
+   prefetch params, then the app toggle plus a device A/B.
 2. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
 3. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
