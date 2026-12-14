@@ -116,7 +116,8 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    …` and `creating context (… device expert cache …)`, and **not** `expert
    slots`. Leave it off to compare against the CPU-slot path. *Expert read-ahead
    (MoE)* is the A/B: run the same prompt with it on and off at the same
-   context — the fork logs `read ahead = N` in its cache stats.
+   context — the fork logs its cache stats (hit rate, `read ahead = N`) about
+   every 100 decode tokens and again at unload.
 4. The log should show, in order: `sharded model: 3 shard files`, `model probe:
    … across all shards`, `MoE experts pinned to the CPU`, the expert cache line,
    `creating context (… ubatch … …)`, `context ready`.
