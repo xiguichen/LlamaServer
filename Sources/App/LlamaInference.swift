@@ -208,6 +208,50 @@ final class LlamaInference: @unchecked Sendable {
         return String(cString: buf)
     }
 
+    /// Metadata-only load (`no_alloc`): the model's total size across shards and
+    /// its expert count, without committing a single weight. Needed *before*
+    /// the real load because a sharded MoE's first shard can fit physical RAM
+    /// while the model does not, and the expert tensors must be kept on the CPU
+    /// from the start — a GPU buffer allocated for a 33GB expert set cannot be
+    /// reclaimed after the fact.
+    private static func probeModel(path: String, useMtp: Bool) -> (bytes: Int, experts: Int, arch: String?)? {
+        var params = llama_model_default_params()
+        params.no_alloc = true
+        params.load_mtp = useMtp
+        params.load_mode = LLAMA_LOAD_MODE_MMAP
+        guard let model = llama_model_load_from_file(path, params) else { return nil }
+        defer { llama_model_free(model) }
+        return (Int(llama_model_size(model)),
+                Int(ggufMetaValue(model, suffix: ".expert_count") ?? "") ?? 0,
+                ggufMeta(model, key: "general.architecture"))
+    }
+
+    /// Load the model, optionally pinning MoE expert tensors to the CPU.
+    ///
+    /// The fork's streamed path keeps `*_exps` as host weights and reads them
+    /// through the mapping; that is also its `--cpu-moe` setup. Without the
+    /// override, `n_gpu_layers = 999` allocates GPU buffers for the whole expert
+    /// set. The pattern is the fork's own `LLM_FFN_EXPS_REGEX` (regex_search, so
+    /// it matches `blk.N.ffn_{gate,up,down,gate_up}_exps.weight`).
+    private static func loadModel(_ path: String, params: llama_model_params,
+                                  cpuOnlyExperts: Bool) -> OpaquePointer? {
+        guard cpuOnlyExperts else { return llama_model_load_from_file(path, params) }
+        var withOverrides = params
+        // strdup keeps the pattern alive for the whole load; the loader compiles
+        // it to a regex per tensor and does not retain the pointer afterwards.
+        let pattern = strdup(ExpertStreamSpec.expertTensorPattern)
+        defer { free(pattern) }
+        var overrides = [
+            llama_model_tensor_buft_override(pattern: pattern.map { UnsafePointer($0) },
+                                             buft: ggml_backend_cpu_buffer_type()),
+            llama_model_tensor_buft_override(pattern: nil, buft: nil)
+        ]
+        return overrides.withUnsafeMutableBufferPointer { buffer in
+            withOverrides.tensor_buft_overrides = buffer.baseAddress.map { UnsafePointer($0) }
+            return llama_model_load_from_file(path, withOverrides)
+        }
+    }
+
     init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
@@ -362,6 +406,33 @@ final class LlamaInference: @unchecked Sendable {
             // `llama_model_load_from_file` returns NULL, which is recoverable.
             modelParams.load_mode = LLAMA_LOAD_MODE_MMAP
         }
+
+        // A sharded MoE can have a first shard that fits physical RAM while the
+        // whole model does not, so the shard's own size cannot decide whether
+        // the experts must stay host-side. Probe the metadata first, then pin
+        // `*_exps` to the CPU when the model will not fit — the expert set is
+        // far too large to allocate as a GPU buffer and reclaim later.
+        var cpuOnlyExperts = false
+        if admission != .resident {
+            if let probe = Self.probeModel(path: modelPath, useMtp: useMtp) {
+                cpuOnlyExperts = ExpertStreamSpec.pinsExpertsToCPU(modelBytes: probe.bytes,
+                                                                   physicalRAM: totalRAM)
+                let f = ByteCountFormatter.string(fromByteCount: Int64(probe.bytes), countStyle: .file)
+                FileLogger.shared.info(
+                    "model probe: \(f) across all shards, \(probe.experts) experts/layer, arch \(probe.arch ?? "?")")
+            } else {
+                // No metadata verdict. The file is over the process budget and
+                // may be one shard of a larger MoE, so keep experts host-side;
+                // for a dense model the override matches no tensor.
+                cpuOnlyExperts = true
+                FileLogger.shared.warn(
+                    "model probe (no_alloc) failed; keeping MoE expert weights on the CPU")
+            }
+        }
+        if cpuOnlyExperts {
+            FileLogger.shared.info(
+                "MoE experts pinned to the CPU (host-mapped) so streamed expert weights stay out of GPU buffers")
+        }
         // llama.cpp b11557 defaults load_mtp=false and skips the NextN/MTP
         // tensors at load (TENSOR_SKIP); building an MTP draft context on a
         // model loaded without them aborts in graph_mtp ("MTP block missing
@@ -377,7 +448,8 @@ final class LlamaInference: @unchecked Sendable {
         FileLogger.shared.info("loading model '\(self.modelName)' (requested ctx \(requestedContext), budget \(initBudget / (1024 * 1024)) MB)")
 
         let modelLoadStart = Date()
-        guard let loadedModel = llama_model_load_from_file(modelPath, modelParams) else {
+        guard let loadedModel = Self.loadModel(modelPath, params: modelParams,
+                                               cpuOnlyExperts: cpuOnlyExperts) else {
             FileLogger.shared.error("model load returned NULL for '\(self.modelName)'")
             throw InferenceError.modelLoad(modelPath)
         }

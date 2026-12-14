@@ -28,6 +28,19 @@ enum ExpertStreamSpec {
     /// Fork default `min(4, slots/2)`; 4 was the best measured cap.
     static let prefetchCap = 4
 
+    /// Fork pattern (`LLM_FFN_EXPS_REGEX`): every routed-expert weight.
+    static let expertTensorPattern = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps"
+
+    /// Whether the expert weights must be pinned to the CPU.
+    ///
+    /// A model that does not fit physical RAM cannot have its expert set
+    /// allocated as a GPU buffer: the allocation would fail at load or pin tens
+    /// of GB that cannot be reclaimed later. In that case the experts stay host
+    /// weights and are read through the mapping (the fork's `--cpu-moe`).
+    static func pinsExpertsToCPU(modelBytes: Int, physicalRAM: Int) -> Bool {
+        modelBytes > 0 && modelBytes > physicalRAM
+    }
+
     /// 40 MoE layers × 1.77 MB per expert slice (Qwen4-35B-A3B Q4_K_M).
     static let qwen4BytesPerSlot = 40 * 1_770_000
 

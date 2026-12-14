@@ -144,7 +144,10 @@ twice, for two different kinds of memory:
 
 The expert slot cache is wired for `qwen4exp` only (`ExpertStreamSpec`): slots
 are funded from KV the context plan did not need, capped at 32 with prefetch cap
-4, and the reserve is re-applied on every context recreate. Slots force
+4, and the reserve is re-applied on every context recreate. A metadata-only
+probe (`no_alloc`) decides *before* the load whether the whole sharded model
+fits physical RAM; if it does not, `*_exps` is overridden to the CPU buffer type
+(the fork's `--cpu-moe`) so Metal never allocates the expert set. Slots force
 `n_ubatch = 1` because the fork aborts when one micro-batch needs more distinct
 experts than the cache holds. Other MoE archs keep `expert_cache_slots = 0`
 until their slice size is measured; they still stream through the mapping.

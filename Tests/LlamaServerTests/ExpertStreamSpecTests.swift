@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 
 /// Expert slot cache sizing. The cache is private memory: it may only be funded
@@ -74,6 +75,33 @@ final class ExpertStreamSpecTests: XCTestCase {
         XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 1, batchSize: 512), 1)
         XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 0, batchSize: 1024), 1024)
         XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 0, batchSize: 0), 1)
+    }
+
+    func testExpertPatternMatchesOnlyRoutedExperts() {
+        let regex = try! NSRegularExpression(pattern: ExpertStreamSpec.expertTensorPattern)
+        func matches(_ name: String) -> Bool {
+            regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+        }
+        XCTAssertTrue(matches("blk.3.ffn_up_exps.weight"))
+        XCTAssertTrue(matches("blk.3.ffn_gate_exps.weight"))
+        XCTAssertTrue(matches("blk.3.ffn_down_exps.weight"))
+        XCTAssertTrue(matches("blk.3.ffn_gate_up_exps.weight"))
+        XCTAssertFalse(matches("blk.3.ffn_up.weight"))
+        XCTAssertFalse(matches("blk.3.ffn_down.weight"))
+        XCTAssertFalse(matches("blk.3.attn_q.weight"))
+        // regex_search, like the loader: the fork's pattern is substring-based
+        // and also catches any expert bias, which is harmless on the host.
+        XCTAssertTrue(matches("blk.3.ffn_up_exps.bias"))
+    }
+
+    func testExpertsArePinnedOnlyWhenTheModelCannotFit() {
+        let gb = 1024 * 1024 * 1024
+        XCTAssertTrue(ExpertStreamSpec.pinsExpertsToCPU(modelBytes: 33 * gb, physicalRAM: 12 * gb))
+        XCTAssertFalse(ExpertStreamSpec.pinsExpertsToCPU(modelBytes: 5 * gb, physicalRAM: 12 * gb))
+        XCTAssertFalse(ExpertStreamSpec.pinsExpertsToCPU(modelBytes: 12 * gb, physicalRAM: 12 * gb),
+                       "fits exactly is not over")
+        XCTAssertFalse(ExpertStreamSpec.pinsExpertsToCPU(modelBytes: 0, physicalRAM: 12 * gb),
+                       "unknown size must not force a policy")
     }
 
     // MARK: - Interaction with the context plan

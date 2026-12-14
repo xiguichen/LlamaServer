@@ -19,20 +19,26 @@ experts, 8 active. Fork breakdown (HANDOFF):
 
 1. **Admission** (`MemoryBudget.modelAdmission`): a file over the per-process
    budget is pinned to `LLAMA_LOAD_MODE_MMAP`; a file over physical RAM is
-   attempted only as a mapping (`streamed`). A size-0/absent file skips the
-   pre-check cautiously (it cannot prove the file is small).
-2. **Post-load check**: `llama_model_size` (all shards) over physical RAM is
+   attempted only as a mapping (`streamed`).
+2. **Probe** (`no_alloc` metadata-only load): before the real load, read the
+   model's total size across shards and its expert count, because a sharded
+   model's first shard can fit RAM while the whole model does not.
+3. **CPU experts**: when the probed model exceeds physical RAM, `*_exps` is
+   overridden to the CPU buffer type (the fork's `--cpu-moe`), so `n_gpu_layers
+   = 999` never allocates a GPU buffer for the expert set. The experts stay host
+   weights read through the mapping.
+4. **Post-load check**: `llama_model_size` (all shards) over physical RAM is
    admitted only when the GGUF reports MoE experts (`*.expert_count > 1`).
    A dense model this size is freed and refused with its total size.
-3. **Budget**: a streamed MoE is charged **0** against the 8.5 GiB system wired
+5. **Budget**: a streamed MoE is charged **0** against the 8.5 GiB system wired
    cap — its weights stay file-backed and reclaimable, so only KV + compute +
    the expert cache are private. Non-streamed models keep the existing charge.
-4. **Expert cache** (`ExpertStreamSpec`): for `qwen4exp` only, slots are funded
+6. **Expert cache** (`ExpertStreamSpec`): for `qwen4exp` only, slots are funded
    from KV the context plan did not need, capped at 32 (32 × 70.8 MB ≈ 2.27 GB),
    plus a 256 MB safety margin held back in the plan. The context is granted
    first and is never shrunk to buy cache. The same slots/prefetch are set on
    every `recreateContext()`.
-5. **Micro-batch**: with slots on, `n_ubatch = 1`. The fork `GGML_ABORT`s when
+7. **Micro-batch**: with slots on, `n_ubatch = 1`. The fork `GGML_ABORT`s when
    one layer sees more distinct experts in a micro-batch than the cache holds
    (8 active × N tokens > 32 at N = 5), so prompt prefill decodes one token per
    micro-batch. Decode is one token anyway; only prefill pays.
@@ -50,11 +56,13 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 
 ## Gaps (in order of risk)
 
-1. **Metal transport.** The slot cache is a CPU buffer plus a CPU custom op. With
+1. **Metal transport.** The expert cache is a CPU buffer plus a CPU custom op,
+   and the `--cpu-moe` override pins expert weights to the CPU. With
    `n_gpu_layers = 999` the graph is split and expert matmuls run on the CPU
-   while the rest runs on Metal — lots of per-layer transfers. The fork's
-   Metal `llama_moe_cache` design (device banks, copy callback, async reader)
-   is not implemented or tested. This is the main blocker for usable speed.
+   while the rest runs on Metal — lots of per-layer transfers. The fork's Metal
+   `llama_moe_cache` design (device banks, copy callback, async reader) is not
+   implemented or tested, and `moe_cache_size` is not wired by the app. This is
+   the main blocker for usable speed.
 2. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
 3. **Prefill at micro-batch 1.** Correct (avoids the abort) but unmeasured; a
@@ -72,6 +80,9 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 
 - The cache may only take KV the context did not need; the context never shrinks
   to buy cache.
+- Experts must be pinned to the CPU *before* the load when the metadata probe
+  says the model exceeds physical RAM; a GPU allocation cannot be undone after
+  the post-load check.
 - A streamed model is charged 0 to the wired cap only because it is mapped. If
   `MMAP_RESIDENT` is enabled, charge the measured dense bytes (~3.2 GB) first.
 - `n_ubatch` must be 1 whenever slots > 0 (`ExpertStreamSpec.microBatch`).
