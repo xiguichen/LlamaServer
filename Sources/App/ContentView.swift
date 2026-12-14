@@ -137,6 +137,9 @@ struct ContentView: View {
             Toggle("Multi-Token Prediction (MTP)", isOn: $viewModel.useMtp)
                 .disabled(viewModel.isRunning || viewModel.isBusy)
                 .font(.caption)
+            Toggle("Device expert cache (MoE)", isOn: $viewModel.useDeviceExpertCache)
+                .disabled(viewModel.isRunning || viewModel.isBusy)
+                .font(.caption)
             Picker("KV cache", selection: $viewModel.kvCacheType) {
                 ForEach(KVCacheType.allCases, id: \.rawValue) { type in
                     Text(type.rawValue).tag(type.rawValue)
@@ -149,7 +152,7 @@ struct ContentView: View {
         } header: {
             Text("Server")
         } footer: {
-            Text("Context is capped to fit this device's memory and the model's trained window. q8_0/q4_0 shrink the KV cache (far more tokens per byte — q4_0 ≈ 3.6x — for a tiny quality cost). \"Long context\" lifts the trained-window cap with the model's validated YaRN scaling (e.g. Qwen3: 32K→131K); leave it off otherwise.")
+            Text("Context is capped to fit this device's memory and the model's trained window. q8_0/q4_0 shrink the KV cache (far more tokens per byte — q4_0 ≈ 3.6x — for a tiny quality cost). \"Long context\" lifts the trained-window cap with the model's validated YaRN scaling (e.g. Qwen3: 32K→131K); leave it off otherwise. \"Device expert cache\" keeps a streamed MoE's experts in a Metal bank instead of CPU slots — experimental, measure it before trusting it.")
         }
     }
 

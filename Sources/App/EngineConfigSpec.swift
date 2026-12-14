@@ -20,7 +20,8 @@ enum EngineConfigSpec {
                          contextSize: Int,
                          kvCacheType: String,
                          yarnLongContext: Bool,
-                         useMtp: Bool) -> String {
-        "\(modelPath)|\(contextSize)|\(kvCacheType)|\(yarnLongContext)|\(useMtp)"
+                         useMtp: Bool,
+                         deviceExpertCache: Bool) -> String {
+        "\(modelPath)|\(contextSize)|\(kvCacheType)|\(yarnLongContext)|\(useMtp)|\(deviceExpertCache)"
     }
 }

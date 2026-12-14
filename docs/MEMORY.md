@@ -144,7 +144,9 @@ twice, for two different kinds of memory:
 
 The expert slot cache is wired for `qwen4exp` only (`ExpertStreamSpec`): slots
 are funded from KV the context plan did not need, capped at 32 with prefetch cap
-4, and the reserve is re-applied on every context recreate. A metadata-only
+4, and the reserve is re-applied on every context recreate. An opt-in device
+cache spends that same budget on the fork's Metal bank (`moe_cache_size`)
+instead, with CPU slots 0 and batched prefill. A metadata-only
 probe (`no_alloc`) decides *before* the load whether the whole sharded model
 fits physical RAM; if it does not, `*_exps` is overridden to the CPU buffer type
 (the fork's `--cpu-moe`) so Metal never allocates the expert set. Slots force

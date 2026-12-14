@@ -158,6 +158,14 @@ final class LlamaInference: @unchecked Sendable {
     /// `ExpertStreamSpec` from the KV budget the context plan already granted.
     private(set) var expertCacheSlots = 0
 
+    /// Device expert cache bytes (`moe_cache_size`), 0 when off. This is the
+    /// Metal transport for a streamed MoE: the fork's `llama_moe_cache` keeps
+    /// the selected expert slices in a device bank and reads a miss from the
+    /// mapping, so the expert matmuls run on the GPU instead of the CPU. It
+    /// replaces the CPU slot cache on the same budget; both must never run at
+    /// once. Opt-in until the iOS path has been measured on a device.
+    private(set) var expertCacheBytes = 0
+
     /// Whether the expert cache prefetches layer l+1 while layer l computes.
     private var expertPrefetch = false
 
@@ -277,7 +285,7 @@ final class LlamaInference: @unchecked Sendable {
         }
     }
 
-    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false) throws {
+    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
         // Backend init is idempotent across instances within a process. Timed
@@ -659,6 +667,7 @@ final class LlamaInference: @unchecked Sendable {
             useMtp: useMtp)
         var plannedExpertSlots = 0
         var plannedExpertPrefetch = false
+        var plannedExpertCacheBytes = 0
         // A streamed MoE can spend what the context does not need on expert
         // slots. Size them *after* the context is granted, then hold the cache
         // back from the plan: the context never shrinks to buy cache. Only the
@@ -677,15 +686,27 @@ final class LlamaInference: @unchecked Sendable {
                     desiredContext: effective,
                     useMtp: useMtp,
                     extraReserveBytes: cache.reserveBytes)
-                plannedExpertSlots = cache.slots
-                plannedExpertPrefetch = cache.prefetch
-                FileLogger.shared.info(
-                    "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots))), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
+                if deviceExpertCache {
+                    // The same budget, spent on the device bank instead of CPU
+                    // slots: the fork's MoE cache uploads the selected experts
+                    // to Metal. `moe_cache_size` is the whole bank, so the CPU
+                    // slot path stays at zero (llama.cpp prefers the cache and
+                    // would otherwise skip `llama_expert_stream` anyway).
+                    plannedExpertCacheBytes = cache.cacheBytes
+                    FileLogger.shared.info(
+                        "expert cache: device (\(cache.cacheBytes / (1024 * 1024)) MB in a Metal bank), prefetch not wired yet, holding back \(cache.reserveBytes / (1024 * 1024)) MB")
+                } else {
+                    plannedExpertSlots = cache.slots
+                    plannedExpertPrefetch = cache.prefetch
+                    FileLogger.shared.info(
+                        "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots))), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
+                }
             }
         }
         expertStreaming = streamExperts
         expertCacheSlots = plannedExpertSlots
         expertPrefetch = plannedExpertPrefetch
+        expertCacheBytes = plannedExpertCacheBytes
         let kvBudget = plan.bindingKvBudgetBytes
         let bindingComputeBytes = plan.systemCap < plan.processCap
             ? plan.systemComputeBytes : plan.computeReserveBytes
@@ -749,9 +770,11 @@ final class LlamaInference: @unchecked Sendable {
         // n_ubatch is the physical sub-batch llama.cpp actually decodes on the
         // GPU; match it to our logical batch so a full chunk is prefilled in one
         // pass. n_batch must be >= n_ubatch, which holds since both equal
-        // batchSize. A streamed MoE with slots must use 1 (see ExpertStreamSpec).
+        // batchSize. CPU slots must use 1; the device cache may keep the batch
+        // (it skips a layer that does not fit, see ExpertStreamSpec).
         ctxParams.n_ubatch = UInt32(ExpertStreamSpec.microBatch(
-            slots: plannedExpertSlots, batchSize: batchSize))
+            slots: plannedExpertSlots, deviceCacheBytes: plannedExpertCacheBytes,
+            batchSize: batchSize))
         let hwThreads = Int32(ProcessInfo.processInfo.activeProcessorCount)
         let useThreads = threads > 0 ? threads : max(1, hwThreads)
         ctxParams.n_threads = useThreads
@@ -770,6 +793,11 @@ final class LlamaInference: @unchecked Sendable {
         ctxParams.expert_prefetch = plannedExpertPrefetch
         ctxParams.expert_prefetch_cap = Int32(
             ExpertStreamSpec.resolvedPrefetchCap(slots: plannedExpertSlots))
+        // Device expert cache (fork `llama_moe_cache`). Zero keeps the CPU slot
+        // path; a non-zero size moves the same budget into a Metal bank that the
+        // expert matmuls read, so the graph stops splitting per layer.
+        ctxParams.moe_cache_size = plannedExpertCacheBytes
+        ctxParams.moe_cache_cpu_share = 0
 
         // Determine the number of MTP output slots. When mtpHeads is explicitly
         // set (non-zero), honour that. Otherwise query the model's GGUF metadata
@@ -838,7 +866,9 @@ final class LlamaInference: @unchecked Sendable {
         }
 
         let nSwa = Int(llama_model_n_swa(loadedModel))
-        let expertNote = expertCacheSlots > 0
+        let expertNote = expertCacheBytes > 0
+            ? ", device expert cache \(expertCacheBytes / (1024 * 1024)) MB"
+            : expertCacheSlots > 0
             ? ", expert slots \(expertCacheSlots)/layer ubatch 1 (prefill is per-token; see ExpertStreamSpec)"
             : ""
         FileLogger.shared.info("creating context (\(effective) tokens, batch \(batchSize) [fast prefill \(fastPrefill), kv slack \(kvSlack / (1024 * 1024)) MB], swa_window \(nSwa), swa_full on, mtp=\(wantMtp)\(expertNote)) for '\(self.modelName)'")
@@ -952,12 +982,13 @@ final class LlamaInference: @unchecked Sendable {
         p.n_batch = 8
         p.n_ubatch = 8
         p.n_rs_seq = 0
-        // Warm the Metal pipelines, not the expert stream: a 2GB slot cache
+        // Warm the Metal pipelines, not the expert cache: a multi-GB bank
         // allocated here would be freed again before the real context and only
         // raise the transient peak.
         p.expert_cache_slots = 0
         p.expert_prefetch = false
         p.expert_prefetch_cap = 0
+        p.moe_cache_size = 0
         guard let ctx = llama_init_from_model(model, p) else {
             FileLogger.shared.warn("metal pre-warm: tiny context creation returned NULL; skipping warmup")
             return
@@ -1130,7 +1161,8 @@ final class LlamaInference: @unchecked Sendable {
         ctxParams.n_ctx = UInt32(contextSize)
         ctxParams.n_batch = UInt32(batchSize)
         ctxParams.n_ubatch = UInt32(ExpertStreamSpec.microBatch(
-            slots: expertCacheSlots, batchSize: batchSize))
+            slots: expertCacheSlots, deviceCacheBytes: expertCacheBytes,
+            batchSize: batchSize))
         ctxParams.n_threads = threadCount
         ctxParams.n_threads_batch = threadCount
         // Keep the full SWA cache so prefix reuse (seq_rm) works — see init().
@@ -1141,6 +1173,8 @@ final class LlamaInference: @unchecked Sendable {
         ctxParams.expert_prefetch = expertPrefetch
         ctxParams.expert_prefetch_cap = Int32(
             ExpertStreamSpec.resolvedPrefetchCap(slots: expertCacheSlots))
+        ctxParams.moe_cache_size = expertCacheBytes
+        ctxParams.moe_cache_cpu_share = 0
         // Target stays a NORMAL context; give it the recurrent-state ring for
         // cheap draft rollback when MTP is requested (see init()).
         if useMtp {

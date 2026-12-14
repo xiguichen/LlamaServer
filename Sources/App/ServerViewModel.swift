@@ -95,6 +95,11 @@ final class ServerViewModel: ObservableObject {
     /// Whether to enable Multi-Token Prediction (MTP) on supported models.
     @Published var useMtp: Bool = false
 
+    /// Keep a streamed MoE's selected experts in a Metal bank (the fork's
+    /// `moe_cache_size`) instead of CPU slots. Opt-in: the iOS device path has
+    /// not been measured yet, and the CPU slot path is the known-good one.
+    @Published var useDeviceExpertCache: Bool = false
+
     /// KV-cache element type (raw `KVCacheType` value for picker bindings):
     /// `f16` = full precision; `q8_0`/`q4_0` quantize the cache for far less
     /// memory per token (q4_0 ≈ 3.6x smaller, tiny accuracy cost). Models
@@ -274,12 +279,14 @@ final class ServerViewModel: ObservableObject {
         let yarnLongContext = self.longContextYarn
         let modelPath = model.url.path
         let useMtp = self.useMtp
+        let deviceExpertCache = self.useDeviceExpertCache
         // Cache identity must include EVERY setting baked into the engine at
         // construction — omitting one (as `useMtp` was) makes that toggle
         // silently ignored on restart. See EngineConfigSpec.
         let modelKey = EngineConfigSpec.cacheKey(modelPath: modelPath, contextSize: ctxSize,
                                                  kvCacheType: kvCache.rawValue,
-                                                 yarnLongContext: yarnLongContext, useMtp: useMtp)
+                                                 yarnLongContext: yarnLongContext, useMtp: useMtp,
+                                                 deviceExpertCache: deviceExpertCache)
 
         status = .loadingModel
         ipAddress = NetworkInfo.wifiIPv4Address()
@@ -359,7 +366,7 @@ final class ServerViewModel: ObservableObject {
             }
             do {
                 let engineStart = Date()
-                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext)
+                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache)
                 let engineSeconds = Date().timeIntervalSince(engineStart)
                 let server = LlamaHTTPServer(inference: engine)
                 let serverStart = Date()

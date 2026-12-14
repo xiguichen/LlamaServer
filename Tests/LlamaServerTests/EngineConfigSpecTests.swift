@@ -13,9 +13,11 @@ final class EngineConfigSpecTests: XCTestCase {
                      ctx: Int = 131072,
                      kv: String = "q8_0",
                      yarn: Bool = true,
+                     deviceCache: Bool = false,
                      path: String = "m.gguf") -> String {
         EngineConfigSpec.cacheKey(modelPath: path, contextSize: ctx,
-                                  kvCacheType: kv, yarnLongContext: yarn, useMtp: mtp)
+                                  kvCacheType: kv, yarnLongContext: yarn, useMtp: mtp,
+                                  deviceExpertCache: deviceCache)
     }
 
     func testTogglingMtpChangesCacheKey() {
@@ -34,6 +36,8 @@ final class EngineConfigSpecTests: XCTestCase {
         XCTAssertFalse(base == key(false, kv: "f16"), "KV cache type must be part of the key")
         XCTAssertFalse(base == key(false, yarn: false), "YaRN must be part of the key")
         XCTAssertFalse(base == key(false, path: "other.gguf"), "model path must be part of the key")
+        XCTAssertFalse(base == key(false, deviceCache: true),
+                       "device expert cache must be part of the key, else the toggle is ignored on restart")
     }
 
     func testModelPathStaysKeyPrefix() {

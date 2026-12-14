@@ -47,6 +47,13 @@ experts, 8 active. Fork breakdown (HANDOFF):
    one layer sees more distinct experts in a micro-batch than the cache holds
    (8 active × N tokens > 32 at N = 5), so prompt prefill decodes one token per
    micro-batch. Decode is one token anyway; only prefill pays.
+8. **Device cache (opt-in)**: *Device expert cache (MoE)* spends the same slot
+   budget on `moe_cache_size` instead of CPU slots. The fork's `llama_moe_cache`
+   keeps the selected expert slices in a Metal bank, so the expert matmuls stay
+   on the GPU; CPU slots are then 0. `n_ubatch` returns to `batchSize` because
+   the cache skips a layer whose micro-batch selects more experts than it holds
+   instead of aborting, which restores batched prefill. This is the app half of
+   the fork's Metal transport; the fork's prefetch is still unwired.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested): leftover KV after
 context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
@@ -61,23 +68,23 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 
 ## Gaps (in order of risk)
 
-1. **Metal transport.** The expert cache is a CPU buffer plus a CPU custom op,
-   and the `--cpu-moe` override pins expert weights to the CPU. With
-   `n_gpu_layers = 999` the graph is split and expert matmuls run on the CPU
-   while the rest runs on Metal — lots of per-layer transfers. The fork's Metal
-   `llama_moe_cache` design (device banks, copy callback, async reader) is not
-   implemented or tested, and `moe_cache_size` is not wired by the app. This is
-   the main blocker for usable speed.
+1. **Metal transport.** The app side is wired: *Device expert cache (MoE)* sets
+   `moe_cache_size` from the same slot plan, zeroes the CPU slots, and restores
+   batched prefill (`n_ubatch = batchSize`). What is still missing is the fork's
+   read-ahead: `llama_moe_cache` uploads on demand only (`plan_prefetch` is
+   written and tested in `llama-moe-cache-lru.h` but not called from
+   `llama_moe_cache::copy`), and the app prefetch toggle is not wired to it.
+   Demand-only is expected to work; its speed on a phone is **unmeasured**.
+   Next: a device A/B of the toggle, then wire the fork planner.
 2. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
-3. **Prefill at micro-batch 1.** Correct (avoids the abort) but unmeasured; a
-   long prompt may take minutes. A larger cache or chunked slot design would be
-   needed to restore batched prefill.
+3. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
+   avoids it; on the CPU path a long prompt may still take minutes.
 4. **Dense weights stay mapped.** `MMAP_RESIDENT` (3.1 GB private) is documented
    but not used: it must be charged against the budget and measured under
    device pressure first.
 5. **MTP is not validated** on this architecture; the draft context keeps
-   `expert_cache_slots = 0`.
+   `expert_cache_slots = 0` and `moe_cache_size = 0`.
 6. **Other MoE architectures** stay at 0 slots until their slice cost is
    measured; they still stream through the mapping.
 7. **Shard downloads.** The UI downloads one URL at a time, so a split model
@@ -92,10 +99,14 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 2. Start conservatively: a small context (32k) and MTP off, then raise the
    context once the first run stays alive. The plan clamps any context the
    budget cannot back.
-3. The log should show, in order: `sharded model: 3 shard files`, `model probe:
-   … across all shards`, `MoE experts pinned to the CPU`, `expert cache: …
-   slots/layer`, `creating context (… ubatch 1 …)`, `context ready`.
-4. A load that returns NULL is recoverable (the app reports it); a jetsam is
+3. For the Metal path, enable *Device expert cache (MoE)* before starting. The
+   log should then show `expert cache: device … MB in a Metal bank` and
+   `creating context (… device expert cache …)`, and **not** `expert slots`.
+   Leave it off to compare against the CPU-slot path.
+4. The log should show, in order: `sharded model: 3 shard files`, `model probe:
+   … across all shards`, `MoE experts pinned to the CPU`, the expert cache line,
+   `creating context (… ubatch … …)`, `context ready`.
+5. A load that returns NULL is recoverable (the app reports it); a jetsam is
    not. If the load dies, record the last log lines — they say whether the
    probe, the expert placement or the context failed.
 
@@ -108,5 +119,9 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
   the post-load check.
 - A streamed model is charged 0 to the wired cap only because it is mapped. If
   `MMAP_RESIDENT` is enabled, charge the measured dense bytes (~3.2 GB) first.
-- `n_ubatch` must be 1 whenever slots > 0 (`ExpertStreamSpec.microBatch`).
+- `n_ubatch` must be 1 whenever CPU slots > 0 (`ExpertStreamSpec.microBatch`).
+  A device cache (`moe_cache_size`) keeps the batch: it skips a wide layer
+  instead of aborting.
+- The CPU slot cache and the device cache never run at once: the device cache
+  uses the slot budget and the CPU slots stay 0.
 - Add a row to `docs/PERFORMANCE.md` before quoting any device number.

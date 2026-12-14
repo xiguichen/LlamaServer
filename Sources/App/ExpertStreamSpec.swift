@@ -53,14 +53,22 @@ enum ExpertStreamSpec {
 
     /// Micro-batch size for a given slot count.
     ///
-    /// The fork aborts when one layer sees more distinct experts in a single
-    /// micro-batch than the cache has slots (`GGML_ABORT` in
+    /// The CPU slot cache aborts when one layer sees more distinct experts in a
+    /// single micro-batch than the cache has slots (`GGML_ABORT` in
     /// `llama-expert-stream.cpp`): 8 active experts x N prompt tokens exceeds
-    /// 32 slots at N = 5. With the cache on, a prompt must therefore decode one
+    /// 32 slots at N = 5. With CPU slots on, a prompt must therefore decode one
     /// token per micro-batch (`n_ubatch = 1`). Decode is already one token, so
     /// only prefill pays — an unmeasured cost of this path, not a free win.
-    static func microBatch(slots: Int, batchSize: Int) -> Int {
-        slots > 0 ? 1 : max(1, batchSize)
+    ///
+    /// The device cache (`moe_cache_size`) does not abort: it skips a layer
+    /// whose micro-batch selects more experts than the cache holds
+    /// (`n_tokens * n_expert_used > n_slots` in `llama-moe-cache.cpp`), so that
+    /// layer computes from the host experts while decode still uses the cache.
+    /// A wide prefill ubatch is therefore safe and is what restores batched
+    /// prefill on this path.
+    static func microBatch(slots: Int, deviceCacheBytes: Int = 0, batchSize: Int) -> Int {
+        if deviceCacheBytes > 0 { return max(1, batchSize) }
+        return slots > 0 ? 1 : max(1, batchSize)
     }
 
     struct Plan: Equatable {

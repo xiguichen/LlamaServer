@@ -77,6 +77,16 @@ final class ExpertStreamSpecTests: XCTestCase {
         XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 0, batchSize: 0), 1)
     }
 
+    func testDeviceCacheKeepsBatchedPrefill() {
+        // `llama_moe_cache` skips a layer whose micro-batch is wider than the
+        // cache, so a batch does not abort — prefill stays batched and only
+        // decode (one token) uses the device bank.
+        XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 0, deviceCacheBytes: 2 << 30, batchSize: 1024), 1024)
+        XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 0, deviceCacheBytes: 2 << 30, batchSize: 0), 1)
+        // No device bank keeps the CPU-slot rule.
+        XCTAssertEqual(ExpertStreamSpec.microBatch(slots: 32, deviceCacheBytes: 0, batchSize: 1024), 1)
+    }
+
     func testExpertPatternMatchesOnlyRoutedExperts() {
         let regex = try! NSRegularExpression(pattern: ExpertStreamSpec.expertTensorPattern)
         func matches(_ name: String) -> Bool {
