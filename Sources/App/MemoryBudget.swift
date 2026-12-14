@@ -225,11 +225,17 @@ struct MemoryBudget {
     ///   RAM minus the reserve; the mmap load may still be attempted, and the
     ///   post-load plan (measured ceiling + system-wired model charge) is the
     ///   real guard.
-    /// - `tooLarge`: the file cannot fit physical RAM at all; no loading mode
-    ///   can page it, so refuse before touching the model.
+    /// - `streamed`: the file exceeds physical RAM. A resident read cannot
+    ///   fit, but a memory-mapped model whose weights are read on demand can
+    ///   still run (the fork's MoE expert streaming). The caller attempts the
+    ///   map and then requires the loaded model to be MoE; a dense model is
+    ///   unloaded and refused instead of being charged KV it cannot back.
+    /// - `tooLarge`: mmap is unavailable, so no loading mode can page a file
+    ///   this size; refuse before touching the model.
     enum ModelAdmission: Equatable {
         case resident
         case mmapBacked
+        case streamed
         case tooLarge
     }
 
@@ -240,8 +246,8 @@ struct MemoryBudget {
                                mmap: Bool) -> ModelAdmission {
         let needed = max(0, fileBytes) + max(0, reserve)
         if needed <= processBudget { return .resident }
-        if mmap && needed <= physicalRAM { return .mmapBacked }
-        return .tooLarge
+        guard mmap else { return .tooLarge }
+        return needed <= physicalRAM ? .mmapBacked : .streamed
     }
 
     /// Start-time memory snapshot log line. Each reading's raw inputs come

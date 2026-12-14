@@ -317,9 +317,8 @@ final class LlamaInference: @unchecked Sendable {
             mmap: true)
         if admission == .tooLarge {
             let f = ByteCountFormatter.string(fromByteCount: Int64(modelFileBytes), countStyle: .file)
-            let ph = ByteCountFormatter.string(fromByteCount: Int64(totalRAM), countStyle: .file)
             throw InferenceError.insufficientMemory(
-                "Model is \(f) but this device has \(ph) of physical memory, so it cannot be loaded even with memory-mapping. Try a smaller model.")
+                "Model is \(f) but memory-mapping is unavailable and it does not fit the per-process budget. Try a smaller model.")
         }
         if admission == .mmapBacked {
             let f = ByteCountFormatter.string(fromByteCount: Int64(modelFileBytes), countStyle: .file)
@@ -327,11 +326,17 @@ final class LlamaInference: @unchecked Sendable {
             FileLogger.shared.info(
                 "model file \(f) exceeds the \(b) per-process budget as resident memory; loading it by mmap (file-backed pages are not charged to the process)")
         }
+        if admission == .streamed {
+            let f = ByteCountFormatter.string(fromByteCount: Int64(modelFileBytes), countStyle: .file)
+            let ph = ByteCountFormatter.string(fromByteCount: Int64(totalRAM), countStyle: .file)
+            FileLogger.shared.info(
+                "model file \(f) exceeds physical RAM \(ph); attempting a memory-mapped load and requiring MoE expert streaming")
+        }
 
         var modelParams = llama_model_default_params()
         // Offload everything to Metal GPU when available.
         modelParams.n_gpu_layers = 999
-        if admission == .mmapBacked {
+        if admission != .resident {
             // File > per-process budget: only a mapping avoids a resident read
             // that the kernel would SIGKILL mid-load. Pin the mode rather than
             // trusting AUTO to resolve to mmap; if the backend cannot map it,
@@ -492,6 +497,30 @@ final class LlamaInference: @unchecked Sendable {
         // clamps. This is what keeps the measured q8_0+MTP 252,416 OOM below
         // the line while leaving the working q4_0+MTP 262,144 alone.
         let modelBytes = Int(llama_model_size(loadedModel))
+        // A model larger than physical RAM cannot be held resident, but a MoE
+        // model can still run: its routed experts stay mapped and are read on
+        // demand (the fork's expert stream). Detect that here, after the
+        // metadata is available — the selected file may be shard 1 of several
+        // and its own size says nothing about the total. A dense model this
+        // large has no on-demand path, so unload it and refuse cleanly.
+        let expertCount = Int(Self.ggufMetaValue(loadedModel, suffix: ".expert_count") ?? "") ?? 0
+        let streamExperts = modelBytes > totalRAM && expertCount > 1
+        if modelBytes > totalRAM && !streamExperts {
+            llama_model_free(loadedModel)
+            let f = ByteCountFormatter.string(fromByteCount: Int64(modelBytes), countStyle: .file)
+            let ph = ByteCountFormatter.string(fromByteCount: Int64(totalRAM), countStyle: .file)
+            throw InferenceError.insufficientMemory(
+                "Model is \(f) but this device has \(ph) of physical memory; only a MoE model with on-demand expert streaming can exceed physical RAM. Try a smaller model.")
+        }
+        if streamExperts {
+            FileLogger.shared.info(
+                "MoE model (\(expertCount) experts/layer) is larger than physical RAM; experts stay memory-mapped and are read on demand")
+        }
+        // For streaming, the weights stay file-backed: the process budget backs
+        // only KV + compute + the expert cache, so the model is not charged
+        // again here. A non-streaming mmap model keeps the existing system
+        // wired charge (its Metal pages compete with the KV caches).
+        let planModelBytes = streamExperts ? 0 : modelBytes
         // The per-process budget cannot see the model's Metal pages, so the
         // plan applies a second check against the measured system wired
         // ceiling: model + compute + charged KV. Use the smaller KV budget for
@@ -499,7 +528,7 @@ final class LlamaInference: @unchecked Sendable {
         // the machine does not have.
         let plan = KVCacheSpec.contextPlan(
             budgetBytes: budget,
-            modelBytes: modelBytes,
+            modelBytes: planModelBytes,
             chargedBytesPerToken: chargedBytesPerToken,
             desiredContext: effective,
             useMtp: useMtp)

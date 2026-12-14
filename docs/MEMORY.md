@@ -27,8 +27,8 @@ conservative smallest-wins fallback it uses when no plateau exists.
   `from fallback (every reading failed)` so an assumption is never read as a
   measurement.
 - A low but *valid* reading is deliberately respected: a config whose KV cannot
-  fit is clamped, and a file larger than physical RAM is refused by the
-  admission check with its numbers logged, which is the intended trade.
+  fit is clamped, and a dense model larger than physical RAM is unloaded and
+  refused with its numbers logged, which is the intended trade.
 - **No assumed fraction of RAM may override a successful measurement.** A
   55%-of-physical floor was removed on 2026-10-18: it sat *above* the measured
   6.44 GB limit, so the measurement never got a vote and the logged budget was a
@@ -126,22 +126,27 @@ twice, for two different kinds of memory:
   (`LLAMA_LOAD_MODE_AUTO` resolves to mmap on iOS), a file larger than the
   process budget is still admitted when it fits physical RAM, and the load is
   pinned to `LLAMA_LOAD_MODE_MMAP` so a backend without mapping support returns
-  NULL instead of reading a multi-GB file into RAM and being SIGKILLed. Only a
-  file larger than physical RAM is refused up front. This is what stopped the
-  pre-check from rejecting usable 5 GB GGUFs on an 8 GB phone.
+  NULL instead of reading a multi-GB file into RAM and being SIGKILLed. A file
+  larger than physical RAM is mapped too, but only for a model whose metadata
+  reports MoE experts: after the load, `llama_model_size` above physical RAM is
+  a streamed admission for MoE and an unload-and-refuse for a dense model.
+  This is what stopped the pre-check from rejecting usable 5 GB GGUFs, and it
+  is the admission Qwen4-35B-A3B (32.9 GB) needs.
 - **System wired cap (context plan).** The mapped weights are not process
   memory, but the GPU reads them every token, so their Metal pages compete with
   the KV caches for system wired memory: the q4_0+MTP run completed at an
   estimated 8.411 GiB wired, the q8_0+MTP run jetsammed at ≈10.0 GiB.
   `contextPlan` therefore charges `llama_model_size` once against the 8.5 GiB
   system wired budget. A large model may still clamp the context; it no longer
-  makes the model unloadable.
+  makes the model unloadable. A streamed MoE is charged 0 there: its weights
+  stay file-backed and reclaimable, so only KV, compute and (later) the expert
+  cache are process memory.
 
-The fork's MoE expert streaming is opt-in (`expert_cache_slots`, default `0` =
-disabled) and is **not** wired by the app yet, so a MoE GGUF larger than
-physical RAM is still refused. Enabling it requires `LLAMA_LOAD_MODE_MMAP_RESIDENT`
-plus an expert-cache/prefetch budget derived from the same measurements — do that
-as a measured feature, not as part of the file-size admission.
+The fork's expert slot cache is not wired yet (`expert_cache_slots = 0`), so a
+streamed MoE reads every active expert through the mapping on demand: correct,
+but slow. The cache and its prefetch are the next app-side step; the fork's
+CPU-only expert path (expert matmuls on the CPU while the rest runs on Metal) is
+a known performance gap until its Metal transport lands.
 
 **Measured 2026-11-08 (8 GiB tier):**
 

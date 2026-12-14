@@ -392,13 +392,23 @@ final class MemoryBudgetTests: XCTestCase {
             .resident)
     }
 
-    func testModelLargerThanPhysicalRAMIsRefusedBeforeTheLoad() {
-        // No loading mode can page a file larger than the machine's memory.
+    func testModelLargerThanPhysicalRAMIsStreamedNotRefused() {
+        // 33GB MoE file (Qwen4-35B-A3B Q4_K_M) on a 12GB phone: nothing can
+        // hold it resident, but a mapped MoE reads experts on demand. The
+        // caller must attempt the map, then require MoE metadata before it
+        // plans a context; a dense model this size is unloaded and refused.
         XCTAssertEqual(
-            MemoryBudget.modelAdmission(fileBytes: 9 * GB,
-                                        processBudget: 3 * GB,
-                                        physicalRAM: 8 * GB,
+            MemoryBudget.modelAdmission(fileBytes: 33 * GB,
+                                        processBudget: 6 * GB,
+                                        physicalRAM: 12 * GB,
                                         reserve: 320 * MB, mmap: true),
+            .streamed)
+        // Without mmap the same file is read into the process: refuse first.
+        XCTAssertEqual(
+            MemoryBudget.modelAdmission(fileBytes: 33 * GB,
+                                        processBudget: 6 * GB,
+                                        physicalRAM: 12 * GB,
+                                        reserve: 320 * MB, mmap: false),
             .tooLarge)
     }
 
