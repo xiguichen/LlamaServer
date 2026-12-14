@@ -326,8 +326,8 @@ final class MemoryBudgetTests: XCTestCase {
     func testLowReadingIsRespectedNotFloored() {
         // The whole point of removing the floor: a measurement the device
         // actually returned is now the answer, even when it is below the old
-        // 55%-of-physical floor. The pre-check then refuses with its numbers
-        // logged rather than planning memory jetsam will not allow.
+        // 55%-of-physical floor. The budget then clamps the context to what
+        // that reading can back instead of being inflated to the old floor.
         let physical = devicePhysical
         let reading = MemoryBudget.Reading("at init", available: 3_000_000_000, footprint: 460_000_000)
         let ceiling = MemoryBudget.ceiling(physicalRAM: physical, readings: [reading])
@@ -342,10 +342,75 @@ final class MemoryBudgetTests: XCTestCase {
         XCTAssertLessThan(budget, oldFloorBudget,
                           "no invented floor may override a successful measurement")
 
-        // Consequence, stated: this budget cannot hold the 2.78GB model plus its
-        // 320MB reserve, so the load is refused with the numbers instead of
-        // being sized against 6.74GB and jetsam-killed later.
+        // Consequence, stated: this budget cannot hold the 2.78GB model
+        // *resident* plus its 320MB reserve, so a resident load is refused; the
+        // loader maps the file instead, and mapped pages are not charged to the
+        // process, so the attempt is admitted and bounded by physical RAM.
         XCTAssertGreaterThan(2_780_000_000 + 320 * MB, budget)
+        XCTAssertEqual(
+            MemoryBudget.modelAdmission(fileBytes: 2_780_000_000,
+                                        processBudget: budget,
+                                        physicalRAM: physical,
+                                        reserve: 320 * MB,
+                                        mmap: true),
+            .mmapBacked)
+    }
+
+    // MARK: - Model admission: mmap pages are not process memory
+
+    /// A 5GiB GGUF on an 8GB phone, where the per-process tier is far below the
+    /// file (3GiB in this scenario): the old `fileSize + reserve > budget`
+    /// check refused it even though the weights are mmapped — the measured
+    /// 2.78GB load moved `phys_footprint` by only 63.6MB (docs/MEMORY.md). The
+    /// admission must allow the mapped attempt and refuse only what cannot fit
+    /// physical RAM.
+    func testModelLargerThanTheProcessBudgetIsAdmittedUnderMmap() {
+        let file = 5 * GB
+        let processBudget = 3 * GB
+        let physical = 8 * GB
+        XCTAssertGreaterThan(file + 320 * MB, processBudget, "it does not fit resident")
+        XCTAssertEqual(
+            MemoryBudget.modelAdmission(fileBytes: file, processBudget: processBudget,
+                                        physicalRAM: physical,
+                                        reserve: 320 * MB, mmap: true),
+            .mmapBacked)
+        XCTAssertEqual(
+            MemoryBudget.modelAdmission(fileBytes: file, processBudget: processBudget,
+                                        physicalRAM: physical,
+                                        reserve: 320 * MB, mmap: false),
+            .tooLarge,
+            "without mmap the loader reads the file into the process and it cannot fit")
+    }
+
+    func testModelThatFitsTheProcessBudgetStaysResident() {
+        // The ordinary 4B Q4 case: no admission change, no forced load mode.
+        XCTAssertEqual(
+            MemoryBudget.modelAdmission(fileBytes: 2_780_000_000,
+                                        processBudget: 3 * GB,
+                                        physicalRAM: 8 * GB,
+                                        reserve: 320 * MB, mmap: false),
+            .resident)
+    }
+
+    func testModelLargerThanPhysicalRAMIsRefusedBeforeTheLoad() {
+        // No loading mode can page a file larger than the machine's memory.
+        XCTAssertEqual(
+            MemoryBudget.modelAdmission(fileBytes: 9 * GB,
+                                        processBudget: 3 * GB,
+                                        physicalRAM: 8 * GB,
+                                        reserve: 320 * MB, mmap: true),
+            .tooLarge)
+    }
+
+    func testUnknownFileSizeIsNeverRefused() {
+        // A missing/unreadable size reads as 0: the load itself is the only
+        // evidence left, and refusing there would block every model.
+        XCTAssertEqual(
+            MemoryBudget.modelAdmission(fileBytes: 0,
+                                        processBudget: 3 * GB,
+                                        physicalRAM: 8 * GB,
+                                        reserve: 320 * MB, mmap: true),
+            .resident)
     }
 
     // MARK: - Healthy ceilings still win, caps still hold

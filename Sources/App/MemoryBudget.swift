@@ -205,6 +205,45 @@ struct MemoryBudget {
         return capped - headroom
     }
 
+    /// What the model-load pre-check should do with a GGUF file.
+    ///
+    /// The file is **not** charged to `phys_footprint` the way private memory
+    /// is: llama.cpp memory-maps it (`LLAMA_LOAD_MODE_AUTO` resolves to mmap
+    /// when the backend supports host-pointer buffers), and the measured
+    /// 2.78GB load moved the footprint by only 63.6MB (see `docs/MEMORY.md`).
+    /// Comparing the whole file against the per-process budget therefore
+    /// rejected models that the device could still page through — e.g. a 5GB
+    /// GGUF on an 8GB phone whose per-process budget is well under 5GB.
+    ///
+    /// The process budget remains the right bound for a file that is *already*
+    /// resident (no mmap). Because the loader falls back to a read into RAM
+    /// when mmap is unavailable, the caller passes whether mmap is in use:
+    ///
+    /// - `resident`: the file plus the pre-load reserve must fit the process
+    ///   budget (the old, conservative rule).
+    /// - `mmapBacked`: the file exceeds the process budget but fits physical
+    ///   RAM minus the reserve; the mmap load may still be attempted, and the
+    ///   post-load plan (measured ceiling + system-wired model charge) is the
+    ///   real guard.
+    /// - `tooLarge`: the file cannot fit physical RAM at all; no loading mode
+    ///   can page it, so refuse before touching the model.
+    enum ModelAdmission: Equatable {
+        case resident
+        case mmapBacked
+        case tooLarge
+    }
+
+    static func modelAdmission(fileBytes: Int,
+                               processBudget: Int,
+                               physicalRAM: Int,
+                               reserve: Int,
+                               mmap: Bool) -> ModelAdmission {
+        let needed = max(0, fileBytes) + max(0, reserve)
+        if needed <= processBudget { return .resident }
+        if mmap && needed <= physicalRAM { return .mmapBacked }
+        return .tooLarge
+    }
+
     /// Start-time memory snapshot log line. Each reading's raw inputs come
     /// first, verbatim (so a byte-for-byte A/B across toolchain, entitlement or
     /// sample-point changes is possible), then which reading won and the budget

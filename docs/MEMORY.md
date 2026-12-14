@@ -26,9 +26,9 @@ conservative smallest-wins fallback it uses when no plateau exists.
 - Half of physical applies only when *every* reading failed, and the line says
   `from fallback (every reading failed)` so an assumption is never read as a
   measurement.
-- A low but *valid* reading is deliberately respected: a config that no longer
-  fits is refused by the pre-check with its numbers logged, which is the
-  intended trade.
+- A low but *valid* reading is deliberately respected: a config whose KV cannot
+  fit is clamped, and a file larger than physical RAM is refused by the
+  admission check with its numbers logged, which is the intended trade.
 - **No assumed fraction of RAM may override a successful measurement.** A
   55%-of-physical floor was removed on 2026-10-18: it sat *above* the measured
   6.44 GB limit, so the measurement never got a vote and the logged budget was a
@@ -118,9 +118,30 @@ Disproved (do not reuse):
 The model's file-backed mmap is mostly outside the charged footprint (loading
 2.78 GB of weights moved it by 63.6 MB). The Metal compute buffers are private
 storage and **are inside** it. A KV budget derived from the ceiling must
-therefore reserve the compute buffers it will allocate. The model file is
-charged only by the load pre-check (`fileSize + 320 MiB`), never again by the
-context budget.
+therefore reserve the compute buffers it will allocate. The model is guarded
+twice, for two different kinds of memory:
+
+- **Admission (load pre-check).** The file is only charged to the per-process
+  budget when it would be loaded *resident*. Since llama.cpp maps it
+  (`LLAMA_LOAD_MODE_AUTO` resolves to mmap on iOS), a file larger than the
+  process budget is still admitted when it fits physical RAM, and the load is
+  pinned to `LLAMA_LOAD_MODE_MMAP` so a backend without mapping support returns
+  NULL instead of reading a multi-GB file into RAM and being SIGKILLed. Only a
+  file larger than physical RAM is refused up front. This is what stopped the
+  pre-check from rejecting usable 5 GB GGUFs on an 8 GB phone.
+- **System wired cap (context plan).** The mapped weights are not process
+  memory, but the GPU reads them every token, so their Metal pages compete with
+  the KV caches for system wired memory: the q4_0+MTP run completed at an
+  estimated 8.411 GiB wired, the q8_0+MTP run jetsammed at ≈10.0 GiB.
+  `contextPlan` therefore charges `llama_model_size` once against the 8.5 GiB
+  system wired budget. A large model may still clamp the context; it no longer
+  makes the model unloadable.
+
+The fork's MoE expert streaming is opt-in (`expert_cache_slots`, default `0` =
+disabled) and is **not** wired by the app yet, so a MoE GGUF larger than
+physical RAM is still refused. Enabling it requires `LLAMA_LOAD_MODE_MMAP_RESIDENT`
+plus an expert-cache/prefetch budget derived from the same measurements — do that
+as a measured feature, not as part of the file-size admission.
 
 **Measured 2026-11-08 (8 GiB tier):**
 

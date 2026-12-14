@@ -145,7 +145,9 @@ enum KVCacheSpec {
     /// The batch, not the KV type, dominates the workspace, so these are
     /// KV-type-agnostic upper bounds. The model's file mmap is **not** part of
     /// this reserve: it is mostly file-backed and already inside the measured
-    /// footprint. The pre-load check still charges the file size separately.
+    /// footprint. The model is charged exactly once, against the system wired
+    /// budget in `contextPlan` (see `systemWiredBudgetBytes`); the load
+    /// pre-check bounds only a resident load.
     static let targetCompute512Bytes = 1_800 * 1024 * 1024
     static let targetCompute1024Bytes = 2_600 * 1024 * 1024
     static let draftComputeBytes = 1_200 * 1024 * 1024

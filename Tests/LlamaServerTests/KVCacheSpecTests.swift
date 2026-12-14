@@ -187,8 +187,8 @@ final class KVCacheSpecTests: XCTestCase {
 
     // MARK: - Measured compute reserve, system wired cap, and context plan
 
-    /// The loaded model's measured size (2.78 GB). The per-process budget
-    /// charges it only in the load pre-check; the system wired cap charges it
+    /// The loaded model's measured size (2.78 GB). The mmap-aware admission
+    /// bounds only a *resident* load; the system wired cap charges the model
     /// because its Metal pages compete with the KV caches.
     private let systemModelBytes = 2_780_000_000
     private let MiB = 1024 * 1024
@@ -303,6 +303,24 @@ final class KVCacheSpecTests: XCTestCase {
         XCTAssertEqual(plan.contextSize, 262_144)
         XCTAssertEqual(plan.batchSize, 1024)
         XCTAssertEqual(plan.computeReserveBytes, 2_600 * MiB)
+    }
+
+    func testFiveGiBModelStillGetsAUsableContext() {
+        // Regression: the app used to refuse a 5GiB GGUF before loading it
+        // because the whole file was compared with the per-process budget.
+        // With the mmap admission (MemoryBudgetTests) the model loads; the
+        // context plan then charges it once against the system wired cap and
+        // must still back far more than the 256-token floor. q4_0, MTP off,
+        // 5GiB model: systemKv = 8.5 GiB - 5 GiB - 1.8 GiB = 1,784 MiB,
+        // which is 180,224 tokens at 10,368 B/token.
+        let plan = KVCacheSpec.contextPlan(
+            budgetBytes: 8_053_063_680, modelBytes: 5 * 1024 * MiB,
+            chargedBytesPerToken: 10_368,
+            desiredContext: 262_144, useMtp: false)
+        XCTAssertEqual(plan.batchSize, 512)
+        XCTAssertEqual(plan.contextSize, 180_224)
+        XCTAssertGreaterThanOrEqual(plan.contextSize, 256,
+                                    "a large model must clamp, not become unusable")
     }
 
     func testContextPlanFallsBackTo512BeforeClamping() {

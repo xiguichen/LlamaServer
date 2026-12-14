@@ -289,26 +289,55 @@ final class LlamaInference: @unchecked Sendable {
             ceilingBytes: initCeiling.bytes,
             entitlement: MemoryLimitProbe.entitlementPresent()))
 
-        // Pre-check the model file size before attempting the load that would
-        // otherwise OOM-kill the whole app. Deliberately the *conservative*
-        // (pre-load) reading: the ceiling rises once the model is in, so a model
-        // this rejects might have fit — but the check exists to avoid the
-        // SIGKILL, and nothing can tell "rejected early" from "killed" after the
-        // fact. A 4B Q4 model (2.78GB) is nowhere near the boundary.
+        // Pre-check the model file size before attempting a load that could
+        // OOM-kill the whole app. Deliberately the *conservative* (pre-load)
+        // reading: the ceiling rises once the model is in, so a model this
+        // rejects might have fit — but nothing can tell "rejected early" from
+        // "killed" after the fact, so the check errs toward refusing.
+        //
+        // The file is memory-mapped, not read into the process: the measured
+        // 2.78GB load moved `phys_footprint` by only 63.6MB (docs/MEMORY.md),
+        // so the per-process budget only bounds a *resident* load. Comparing
+        // the whole file against that budget rejected 5GB GGUFs that mmap can
+        // page through fine. Only a file that does not fit physical RAM is
+        // refused up front; an over-budget file is pinned to mmap below so the
+        // loader cannot silently fall back to a resident read of that size.
+        let modelFileBytes: Int
         if let attrs = try? FileManager.default.attributesOfItem(atPath: modelPath),
-           let fileSize = (attrs[.size] as? NSNumber)?.intValue,
-           fileSize + preLoadReserve > initBudget {
-            let f = ByteCountFormatter.string(fromByteCount: Int64(fileSize), countStyle: .file)
-            let b = ByteCountFormatter.string(fromByteCount: Int64(initBudget), countStyle: .file)
-            let pa = ByteCountFormatter.string(fromByteCount: Int64(readings[0].available), countStyle: .file)
+           let size = (attrs[.size] as? NSNumber)?.intValue {
+            modelFileBytes = size
+        } else {
+            modelFileBytes = 0
+        }
+        let admission = MemoryBudget.modelAdmission(
+            fileBytes: modelFileBytes,
+            processBudget: initBudget,
+            physicalRAM: totalRAM,
+            reserve: preLoadReserve,
+            mmap: true)
+        if admission == .tooLarge {
+            let f = ByteCountFormatter.string(fromByteCount: Int64(modelFileBytes), countStyle: .file)
             let ph = ByteCountFormatter.string(fromByteCount: Int64(totalRAM), countStyle: .file)
             throw InferenceError.insufficientMemory(
-                "Model is \(f) but only ~\(b) is usable on this device (process-available \(readings[0].available)B ~\(pa), physical \(totalRAM)B ~\(ph)). Try a smaller model (1–3B, Q4).")
+                "Model is \(f) but this device has \(ph) of physical memory, so it cannot be loaded even with memory-mapping. Try a smaller model.")
+        }
+        if admission == .mmapBacked {
+            let f = ByteCountFormatter.string(fromByteCount: Int64(modelFileBytes), countStyle: .file)
+            let b = ByteCountFormatter.string(fromByteCount: Int64(initBudget), countStyle: .file)
+            FileLogger.shared.info(
+                "model file \(f) exceeds the \(b) per-process budget as resident memory; loading it by mmap (file-backed pages are not charged to the process)")
         }
 
         var modelParams = llama_model_default_params()
         // Offload everything to Metal GPU when available.
         modelParams.n_gpu_layers = 999
+        if admission == .mmapBacked {
+            // File > per-process budget: only a mapping avoids a resident read
+            // that the kernel would SIGKILL mid-load. Pin the mode rather than
+            // trusting AUTO to resolve to mmap; if the backend cannot map it,
+            // `llama_model_load_from_file` returns NULL, which is recoverable.
+            modelParams.load_mode = LLAMA_LOAD_MODE_MMAP
+        }
         // llama.cpp b11557 defaults load_mtp=false and skips the NextN/MTP
         // tensors at load (TENSOR_SKIP); building an MTP draft context on a
         // model loaded without them aborts in graph_mtp ("MTP block missing
