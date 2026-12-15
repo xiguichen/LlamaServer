@@ -74,8 +74,9 @@ targets:
     # (`entitled_max_task_pmem`), so no SDK or build flag can exceed it.
     # No paid account needed: AltStore 2.3+ (AltSign >= b2c8861793) and Xcode
     # "Personal Team" signing both carry the entitlement over for free Apple ID
-    # apps; SideStore does not. Whether it survived the re-sign in the field is
-    # logged at init by MemoryLimitProbe.
+    # apps; SideStore does not, and i4/爱思 does not (2026-12-15: sign succeeded,
+    # budget fell to the ~3 GB base tier). Whether it survived the re-sign in the
+    # field is logged at init by MemoryLimitProbe.
     # NOTE: xcodebuild cannot ad-hoc sign for the iphoneos SDK, so CI builds
     # unsigned and scripts/package-ipa.sh ad-hoc signs the .app with this
     # entitlements file — embedding the blob in LC_CODE_SIGNATURE, the only

@@ -59,6 +59,34 @@ it was handed*, and which file that is depends on the entry point (a deep-link
 passes our URL → deleted; `UIDocumentPickerViewController(asCopy: true)` gives it
 an Inbox copy → ours survives).
 
+## Re-signing and the memory entitlement
+
+The CI IPA is ad-hoc signed with `com.apple.developer.kernel.increased-memory-limit`
+in `LC_CODE_SIGNATURE` (`scripts/package-ipa.sh`) — the place re-signers read
+entitlements from. The install only gets the device's entitled tier if the
+re-signer carries that entitlement into its own signature:
+
+- **AltStore 2.3+** (AltSign >= b2c8861793) carries it; **SideStore does not**.
+- **i4 / 爱思助手 does not** (field report 2026-12-15: the sign succeeded, but the
+  budget fell to ~3 GB, the base un-entitled tier). A signer that rebuilds
+  entitlements from the provisioning profile alone drops it.
+- A paid Apple ID with *Increased Memory Limit* enabled on the App ID puts the
+  entitlement in the profile, so any signer using that profile keeps it.
+
+Verify on every install — the inference log at model load prints:
+
+```
+memory limit probe: base per-process limit … MB (kern.max_task_pmem), measured ceiling …B, increased-memory-limit entitlement present|ABSENT
+```
+
+and, when it is missing,
+`increased-memory-limit entitlement appears MISSING: measured ceiling <n>B is below half of physical`.
+
+An un-entitled install still works: the budget clamps to the base tier (~3 GB),
+so the context gets smaller and benchmark numbers from that install are **not**
+comparable to an entitled build. Re-sign with a tool that preserves the
+entitlement before measuring.
+
 ## Engine settings are not persisted
 
 `contextSize`, `useMtp`, `kvCacheType`, `longContextYarn` are launch defaults in
