@@ -99,7 +99,7 @@ targets:
         # Bridging header exposes the C++ MTP shim (LlamaExtShim.cpp) to Swift.
         SWIFT_OBJC_BRIDGING_HEADER: Sources/App/LlamaServer-Bridging-Header.h
         CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
-        # Unsigned build — re-signing happens later on-device (AltStore/Sideloadly/etc).
+        # Unsigned build — re-signing happens later on-device (iLoader/AltStore/etc).
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
