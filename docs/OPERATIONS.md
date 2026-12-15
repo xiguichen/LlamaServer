@@ -68,10 +68,10 @@ re-signer carries that entitlement into its own signature:
 
 - **The capability lives on the App ID.** A signer only carries
   `increased-memory-limit` if the App ID's provisioning profile includes it, and
-  the profile only includes what the App ID has enabled at Apple. AltStore 2.2+
-  and Impactor (`claration/impactor`, formerly PlumeImpactor) enable it for free
-  Apple IDs; Sideloadly does not (its custom-entitlement option is paid-only);
-  SideStore does not.
+  the profile only includes what the App ID has enabled at Apple. AltStore 2.2+,
+  iLoader (`nab138/iloader`, since 2.4.1) and Impactor (`claration/impactor`,
+  archived 2026-12-04, still usable) enable it for free Apple IDs; Sideloadly
+  does not (its custom-entitlement option is paid-only); SideStore does not.
 - **i4 / 爱思助手 does not** (field report 2026-12-15: the sign succeeded, but the
   budget fell to ~3 GB, the base un-entitled tier) — its profile for the App ID
   has no such capability.
@@ -85,8 +85,19 @@ re-signer carries that entitlement into its own signature:
   It takes one of a free account's three app slots; delete it afterwards. A paid
   Apple ID with *Increased Memory Limit* enabled on the App ID achieves the same
   and survives refreshes.
-- **One-tool path:** Impactor does the whole thing itself (registers the device,
-  requests the entitlement from the binary, signs and installs).
+- **One-tool path (recommended): iLoader** — maintained replacement for
+  Impactor. On Windows install iTunes (USB drivers), run
+  `iloader-windows-x64.msi` (v2.4.5, Dec 2026), sign in with the same Apple ID,
+  then **Import IPA** → `LlamaServer-unsigned.ipa`. Since 2.4.1 it requests
+  `increased-memory-limit` by default; the IPA already carries the ad-hoc
+  entitlement request, so there is no bundle-ID field to fill in. It signs and
+  installs in place over the existing app (same bundle ID → `Documents/` and the
+  models survive). Re-run it every 7 days on a free Apple ID.
+  *AltLoad* (`mirazbakis/AltLoad`) is the on-device equivalent if there is no
+  computer: it installs AltStore/SideStore and keeps Increased Memory Limit for
+  IPAs it signs.
+- **Impactor** does the same but is archived (no fixes after Dec 2026); use
+  iLoader unless an existing install already works.
 
 Verify on every install — the inference log at model load prints:
 
