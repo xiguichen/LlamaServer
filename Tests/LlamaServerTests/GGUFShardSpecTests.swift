@@ -55,4 +55,51 @@ final class GGUFShardSpecTests: XCTestCase {
             GGUFShardSpec.loadPath(for: "/models/m-00002-of-00003.gguf"),
             "/models/m-00001-of-00003.gguf")
     }
+
+    func testCanonicalNameUsesTheShardIndex() {
+        XCTAssertEqual(
+            GGUFShardSpec.canonicalName(base: "Qwen4", index: 2, count: 3),
+            "Qwen4-00002-of-00003.gguf")
+    }
+
+    /// Files renames and the picker's duplicate marker must not split one model
+    /// into three bases — llama.cpp pairs the shards by their common name.
+    func testBaseNameDropsSuffixesAndDuplicateMarkers() {
+        XCTAssertEqual(GGUFShardSpec.baseName(from: "Qwen4-35b-a3b.gguf"), "Qwen4-35b-a3b")
+        XCTAssertEqual(GGUFShardSpec.baseName(from: "Qwen4-35b-a3b (2).gguf"), "Qwen4-35b-a3b")
+        XCTAssertEqual(GGUFShardSpec.baseName(from: "Qwen4-35b-a3b (12).GGUF"), "Qwen4-35b-a3b")
+        XCTAssertEqual(
+            GGUFShardSpec.baseName(from: "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf"),
+            "Qwen4-35B-A3B-Q4_K_M")
+        XCTAssertEqual(GGUFShardSpec.baseName(from: ".gguf"), "model")
+    }
+
+    /// A renamed shard cannot be loaded: llama.cpp builds the sibling names from
+    /// the selected file's name.
+    func testRenamedShardExplainsWhatIsMissing() {
+        let first = GGUFHeader.Split(index: 1, count: 3, fileTensors: 0, setTensors: 882)
+        let reason = GGUFShardSpec.splitLoadReason(
+            fileName: "Qwen4-35b-a3b.gguf", split: first)
+        XCTAssertNotNil(reason)
+        XCTAssertTrue(reason?.contains("first shard of a 3-shard model") == true)
+        XCTAssertTrue(reason?.contains("-00001-of-00003.gguf") == true)
+
+        let later = GGUFHeader.Split(index: 3, count: 3, fileTensors: 764, setTensors: 882)
+        XCTAssertTrue(GGUFShardSpec.splitLoadReason(fileName: "Qwen4.gguf", split: later)?
+            .contains("shard 3 of 3") == true)
+
+        let concatenated = GGUFHeader.Split(index: 1, count: 3, fileTensors: 882, setTensors: 882)
+        XCTAssertTrue(GGUFShardSpec.splitLoadReason(fileName: "Qwen4.gguf", split: concatenated)?
+            .contains("concatenation") == true)
+    }
+
+    func testCanonicalShardNeedsNoExplanation() {
+        let split = GGUFHeader.Split(index: 2, count: 3, fileTensors: 118, setTensors: 882)
+        XCTAssertNil(GGUFShardSpec.splitLoadReason(
+            fileName: "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", split: split))
+        // A single-file GGUF has no set to explain.
+        XCTAssertNil(GGUFShardSpec.splitLoadReason(
+            fileName: "model.gguf",
+            split: GGUFHeader.Split(index: 1, count: 1, fileTensors: 10, setTensors: nil)))
+    }
 }

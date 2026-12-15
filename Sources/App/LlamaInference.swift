@@ -332,6 +332,20 @@ final class LlamaInference: @unchecked Sendable {
         }
         self.modelName = (loadPath as NSString).lastPathComponent
 
+        // A split GGUF is only recognisable from its file name: llama.cpp derives
+        // every sibling shard from `<name>-00001-of-000NN.gguf`. A renamed shard
+        // (or a lone, metadata-only first shard) would fail inside the loader
+        // with "invalid split file name", which does not say that the other
+        // shards are missing. The header carries the count, so name the problem
+        // before the 33 GB set is touched. A canonical shard name needs no read.
+        if GGUFShardSpec.parse(fileName: (loadPath as NSString).lastPathComponent) == nil,
+           let split = GGUFHeader.split(path: loadPath),
+           let reason = GGUFShardSpec.splitLoadReason(
+               fileName: (loadPath as NSString).lastPathComponent, split: split) {
+            FileLogger.shared.warn("cannot load split model '\(self.modelName)': \(reason)")
+            throw InferenceError.modelLoad(loadPath, reason: reason)
+        }
+
         // Memory budget. iOS jetsam-kills (SIGKILL — uncatchable) apps at a
         // per-process limit well below total RAM, and that limit is Apple's
         // per-device constant, *not* a fraction of RAM: on iPhone 17 Pro Max

@@ -152,6 +152,8 @@ targets:
         createIntermediateGroups: true
       - path: Sources/App/GGUFShardSpec.swift
         createIntermediateGroups: true
+      - path: Sources/App/GGUFHeader.swift
+        createIntermediateGroups: true
       - path: Sources/App/ShardDownloadSpec.swift
         createIntermediateGroups: true
       - path: Sources/App/FileLogger.swift

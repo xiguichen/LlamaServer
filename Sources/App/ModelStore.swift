@@ -74,12 +74,30 @@ final class ModelStore {
 
     /// Copies a (possibly security-scoped) picked file into the library.
     /// Runs synchronously — call off the main thread for large files.
+    ///
+    /// A split GGUF is stored under its canonical shard name: llama.cpp finds
+    /// the rest of the set from the first shard's name, and the picker hands out
+    /// duplicate markers (`name (2).gguf`) or the user's own rename. Naming by
+    /// the header's `split.no` also keeps two shards with the same source name
+    /// from overwriting each other.
     @discardableResult
     func importModel(from source: URL) throws -> URL {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
 
-        let dest = destinationURL(for: source.lastPathComponent)
+        var name = source.lastPathComponent
+        if let split = GGUFHeader.split(path: source.path), split.count > 1 {
+            let canonical = GGUFShardSpec.canonicalName(
+                base: GGUFShardSpec.baseName(from: name),
+                index: split.index, count: split.count)
+            if canonical.caseInsensitiveCompare(name) != .orderedSame {
+                FileLogger.shared.info(
+                    "import: shard \(split.index) of \(split.count) '\(name)' stored as '\(canonical)' so llama.cpp can find the set")
+            }
+            name = canonical
+        }
+
+        let dest = destinationURL(for: name)
         if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
         try fm.copyItem(at: source, to: dest)
         return dest

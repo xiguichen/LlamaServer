@@ -41,6 +41,65 @@ enum GGUFShardSpec {
         }
     }
 
+    /// Canonical file name of one shard: `<base>-00002-of-00003.gguf`.
+    static func canonicalName(base: String, index: Int, count: Int) -> String {
+        String(format: "%@-%05d-of-%05d.gguf", base, index, count)
+    }
+
+    /// The model name inside an imported file's name: a canonical shard suffix
+    /// and the picker's duplicate marker (`name (2).gguf`) removed.
+    ///
+    /// Shards of one model must share this base: llama.cpp builds every sibling
+    /// name from the first shard's name, so importing the same set twice (or
+    /// after a rename) has to land on one base, not one base per file.
+    static func baseName(from fileName: String) -> String {
+        var name = fileName
+        if name.lowercased().hasSuffix(".gguf") { name.removeLast(5) }
+        if let shard = parse(fileName: fileName) {
+            name = shard.prefix
+        } else if let regex = try? NSRegularExpression(pattern: "\\s*\\(\\d+\\)$") {
+            let range = NSRange(name.startIndex..., in: name)
+            if let match = regex.firstMatch(in: name, range: range),
+               let matchRange = Range(match.range, in: name) {
+                name.removeSubrange(matchRange)
+            }
+        }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "model" : name
+    }
+
+    /// Why this split GGUF cannot be loaded from the selected file, or nil when
+    /// llama.cpp can find the set itself.
+    ///
+    /// llama.cpp recognises a split set only when the selected file's name ends
+    /// in `-00001-of-000NN.gguf`; it derives every sibling name from that
+    /// suffix. A renamed shard therefore fails inside the loader with "invalid
+    /// split file name", which names neither the missing files nor the rename.
+    static func splitLoadReason(fileName: String, split: GGUFHeader.Split) -> String? {
+        guard split.count > 1, parse(fileName: fileName) == nil else { return nil }
+        let suffix = String(format: "-%05d-of-%05d.gguf", split.index, split.count)
+        let firstSuffix = String(format: "-%05d-of-%05d.gguf", 1, split.count)
+
+        // Shards are concatenated into one file by hand all the time; the
+        // header still declares the set, and llama.cpp refuses it.
+        if let set = split.setTensors, set > 0, split.fileTensors == set {
+            return "this file holds all \(set) tensors of a \(split.count)-shard model, "
+                + "but its header still declares split.count=\(split.count). llama.cpp "
+                + "cannot load a concatenation of the shards; use the \(split.count) files it "
+                + "was split into."
+        }
+        if split.index == 1, split.fileTensors == 0 {
+            return "this is the first shard of a \(split.count)-shard model and holds no "
+                + "tensors: a split GGUF's first shard carries the metadata only. llama.cpp "
+                + "needs all \(split.count) shard files, and it finds the others from this "
+                + "file's name, which no longer ends in '\(firstSuffix)'."
+        }
+        return "this is shard \(split.index) of \(split.count) of a split model, but its "
+            + "name does not end in '\(suffix)'. llama.cpp derives every other shard's name "
+            + "from the selected file's name, so it cannot load this copy. Restore the "
+            + "original name, or select the first shard of the set."
+    }
+
     /// The path llama.cpp must be handed for a split model: its first shard.
     ///
     /// `llama_model_load_from_file` rejects every shard whose `split.no` is not

@@ -6,8 +6,10 @@ gaps that remain. Numbers here come from the fork's `docs/fork/HANDOFF.md`
 
 **2026-12-15:** a selected shard 2/3 is resolved to shard 1 before the probe and
 load (`GGUFShardSpec.loadPath`), and a NULL load reports llama.cpp's own last
-native line instead of "the architecture may be unsupported". Next: CI build +
-the on-device load in *How to try it*.
+native line instead of "the architecture may be unsupported". Imports are stored
+under the header's canonical shard name, and a renamed shard is refused with a
+message that names the missing set instead of the loader's "invalid split file
+name". Next: CI build + the on-device load in *How to try it*.
 
 ## Target
 
@@ -119,6 +121,13 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    rejects any other shard (`illegal split file idx ... model must be loaded
    with the first split`) and finds the rest from the first one's name. Missing
    shards are named in the log.
+   **One shard is not a model:** shard 1 of Qwen4-35B-A3B is 10.9 MB of metadata
+   and holds no weights (shards 2–3 are 28.0 GB and 4.9 GB). Importing it alone
+   and renaming it (`Qwen4-35b-a3b.gguf`) used to fail with llama.cpp's `invalid
+   split file name`; the app now reads `split.count` from the header and says
+   that the other shards are missing. Imports are also renamed to the canonical
+   `<name>-0000N-of-0000M.gguf` from `split.no`, so three files that arrived with
+   the same or deduped names still pair up.
 2. Start conservatively: a small context (32k) and MTP off, then raise the
    context once the first run stays alive. The plan clamps any context the
    budget cannot back.
@@ -156,6 +165,13 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
   `llama_model_load_from_file` rejects every other index and then discovers the
   rest from the first shard's name. It resolves even when shard 1 is missing, so
   the loader names the file to fetch instead of failing on the split index.
+- **A split file's name is part of the wire format.** llama.cpp derives the
+  sibling shard names from the selected file's name, so a renamed shard cannot
+  load and the loader's error (`invalid split file name`) hides which shards are
+  missing. `ModelStore.importModel` stores every shard as
+  `<base>-0000N-of-0000M.gguf` from the header's `split.no`, and
+  `GGUFShardSpec.splitLoadReason` refuses a renamed shard before the load with
+  the count read from `split.count` (`GGUFHeader`).
 - The CPU slot cache and the device cache never run at once: the device cache
   uses the slot budget and the CPU slots stay 0.
 - Add a row to `docs/PERFORMANCE.md` before quoting any device number.
