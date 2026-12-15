@@ -75,13 +75,18 @@ re-signer carries that entitlement into its own signature:
 - **i4 / 爱思助手 does not** (field report 2026-12-15: the sign succeeded, but the
   budget fell to ~3 GB, the base un-entitled tier) — its profile for the App ID
   has no such capability.
-- **Free fix without switching signers:** sideload *GetMoreRam*
-  (`hugeBlack/GetMoreRam`) with the same Apple ID, Settings → App IDs → Refresh →
-  this app's **explicit** App ID (a wildcard cannot take the capability) → *Add
-  Increased Memory Limit*, then reinstall the app (not a refresh). It takes one
-  of a free account's three app slots; delete it afterwards. A paid Apple ID
-  with *Increased Memory Limit* enabled on the App ID achieves the same and
-  survives refreshes.
+- **Free fix without switching signers:** sideload *iRAM+*
+  (`NexSideloading/iRAM-Plus`, prebuilt `iRAM-Plus.ipa`) with the same Apple ID,
+  sign in, pick this app's **explicit** App ID (a wildcard cannot take the
+  capability) → *Add Increased Memory Limit*, then re-sign and reinstall the app
+  (not a refresh). Force i4 to re-provision by deleting
+  `C:\ProgramData\i4\i4tools\ipasign\adi` and `cnf` and re-adding the Apple ID.
+  *GetMoreRam* does the same but publishes no IPA, so it needs a Mac to build.
+  It takes one of a free account's three app slots; delete it afterwards. A paid
+  Apple ID with *Increased Memory Limit* enabled on the App ID achieves the same
+  and survives refreshes.
+- **One-tool path:** Impactor does the whole thing itself (registers the device,
+  requests the entitlement from the binary, signs and installs).
 
 Verify on every install — the inference log at model load prints:
 
