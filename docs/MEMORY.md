@@ -108,9 +108,11 @@ Disproved (do not reuse):
 
 - "~3.3 GB un-entitled" — was a *class assumption*; now a 2026-12-15 field
   reading on an i4/爱思 re-signed build (the sign succeeded, the budget fell to
-  ~3 GB with the probe showing `entitlement ABSENT`). Treat ~3 GB as the
-  signature of a re-sign that dropped the entitlement, not a device constant —
-  see `docs/OPERATIONS.md` (*Re-signing and the memory entitlement*).
+  ~3 GB with the probe showing `entitlement ABSENT`). The same IPA re-signed
+  with **iLoader (2.4.x)** on the same free Apple ID reports
+  `entitlement present` and leaves that clamp behind, so ~3 GB is the signature
+  of a re-sign that dropped the entitlement (i4), not a device constant — see
+  `docs/OPERATIONS.md` (*Re-signing and the memory entitlement*).
 - "~9 GB" — came from adding `available` to an `rss` reading; rss is not the
   ceiling operand.
 - `MemoryLimitProbe`'s "base per-process limit" half (`kern.max_task_pmem`) is

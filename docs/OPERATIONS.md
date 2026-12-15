@@ -37,7 +37,10 @@ Store fetched logs on the filesystem before analysing them (e.g.
 `GET|PUT /v1/updates[/ipa?build=<sha>]`. The app stores it in
 `Documents/updates/` (`LlamaServer-unsigned.ipa`, rotated
 `LlamaServer-unsigned.prev.ipa`, `latest.json`); the user taps the `.ipa` in Files
-and AltStore installs it in place (models survive). Full runbook: the
+and AltStore installs it in place (models survive). That tap needs
+AltStore/SideStore already installed on the phone; with neither, the build goes
+on over USB with iLoader (`Import IPA`, installs in place too) — see *Re-signing
+and the memory entitlement* above. Full runbook: the
 `upload-ipa` skill. A healthy run is ~15 s (artifact download ~11 s, 4 MB over
 Wi-Fi <1 s). If the phone is unreachable the script fails in ~5 s instead of
 hanging — foreground the app, since iOS suspends it in the background.
@@ -68,23 +71,29 @@ re-signer carries that entitlement into its own signature:
 
 - **The capability lives on the App ID.** A signer only carries
   `increased-memory-limit` if the App ID's provisioning profile includes it, and
-  the profile only includes what the App ID has enabled at Apple. AltStore 2.2+,
-  iLoader (`nab138/iloader`, since 2.4.1) and Impactor (`claration/impactor`,
-  archived 2026-12-04, still usable) enable it for free Apple IDs; Sideloadly
-  does not (its custom-entitlement option is paid-only); SideStore does not.
+  the profile only includes what the App ID has enabled at Apple. iLoader
+  (`nab138/iloader`, since 2.4.1), AltStore 2.2+ and Impactor
+  (`claration/impactor`, archived 2026-12-04, still usable) enable it for free
+  Apple IDs; Sideloadly does not (its custom-entitlement option is paid-only);
+  SideStore does not.
+- **Verified 2026-12-15:** iLoader (Windows build, 2.4.x) signed and installed
+  this IPA on a free Apple ID, and the probe prints `entitlement present` —
+  iLoader is the current one-tool path, and it needed no App ID helper.
 - **i4 / 爱思助手 does not** (field report 2026-12-15: the sign succeeded, but the
   budget fell to ~3 GB, the base un-entitled tier) — its profile for the App ID
-  has no such capability.
-- **Free fix without switching signers:** sideload *iRAM+*
+  has no such capability. Re-sign with iLoader (below) rather than adding a
+  helper.
+- **Stay-on-i4 fix (only if you will not switch signers):** sideload *iRAM+*
   (`NexSideloading/iRAM-Plus`, prebuilt `iRAM-Plus.ipa`) with the same Apple ID,
   sign in, pick this app's **explicit** App ID (a wildcard cannot take the
   capability) → *Add Increased Memory Limit*, then re-sign and reinstall the app
   (not a refresh). Force i4 to re-provision by deleting
   `C:\ProgramData\i4\i4tools\ipasign\adi` and `cnf` and re-adding the Apple ID.
   *GetMoreRam* does the same but publishes no IPA, so it needs a Mac to build.
-  It takes one of a free account's three app slots; delete it afterwards. A paid
-  Apple ID with *Increased Memory Limit* enabled on the App ID achieves the same
-  and survives refreshes.
+  Not needed for iLoader, which turns the capability on itself. It takes one of
+  a free account's three app slots; delete it afterwards. A paid Apple ID with
+  *Increased Memory Limit* enabled on the App ID achieves the same and survives
+  refreshes.
 - **One-tool path (recommended): iLoader** — maintained replacement for
   Impactor. On Windows install iTunes (USB drivers), run
   `iloader-windows-x64.msi` (v2.4.5, Dec 2026), sign in with the same Apple ID,
