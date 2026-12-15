@@ -6,7 +6,8 @@ import Foundation
 /// probes the shard set and loads every shard, and the first shard can be
 /// metadata-only (Qwen4-35B-A3B's is). Admission and the expert-placement probe
 /// must therefore see the whole set, or a 32.9 GB model is treated as a small
-/// file because the user picked shard 1.
+/// file because the user picked shard 1. The load itself must start at shard 1
+/// (`loadPath`): llama.cpp refuses any other split index.
 enum GGUFShardSpec {
     struct Shard: Equatable {
         let prefix: String
@@ -38,5 +39,26 @@ enum GGUFShardSpec {
         (1...shard.count).map {
             String(format: "%@-%05d-of-%05d.gguf", shard.prefix, $0, shard.count)
         }
+    }
+
+    /// The path llama.cpp must be handed for a split model: its first shard.
+    ///
+    /// `llama_model_load_from_file` rejects every shard whose `split.no` is not
+    /// zero ("illegal split file idx ... model must be loaded with the first
+    /// split") and only then discovers the rest of the set from that first
+    /// shard's name (`src/llama-model-loader.cpp`). The library lists every
+    /// shard, so selecting `-00002-` or `-00003-` must still load `-00001-`.
+    ///
+    /// Returns the first shard even when it is missing: the loader then names
+    /// the file it could not open, which tells the user which shard to fetch.
+    /// Handing it the selected later shard instead would surface the split-index
+    /// error and hide the missing download.
+    static func loadPath(for path: String) -> String {
+        let fileName = (path as NSString).lastPathComponent
+        guard let shard = parse(fileName: fileName), shard.index != 1 else { return path }
+        return URL(fileURLWithPath: path)
+            .deletingLastPathComponent()
+            .appendingPathComponent(shardNames(shard)[0])
+            .path
     }
 }

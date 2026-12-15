@@ -4,6 +4,11 @@ Status of running a MoE GGUF larger than physical RAM on an iPhone, and the
 gaps that remain. Numbers here come from the fork's `docs/fork/HANDOFF.md`
 (2026-12-08, Linux VM) — **no Qwen4 run has been measured on a device yet**.
 
+**2026-12-15:** a selected shard 2/3 is resolved to shard 1 before the probe and
+load (`GGUFShardSpec.loadPath`), and a NULL load reports llama.cpp's own last
+native line instead of "the architecture may be unsupported". Next: CI build +
+the on-device load in *How to try it*.
+
 ## Target
 
 `Qwen/Qwen4-35B-A3B` Q4_K_M: 32.9 GB across 3 shards, 40 MoE layers, 256
@@ -108,8 +113,12 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 ## How to try it on a device
 
 1. Put all shard files from the repo in the same Models directory (one shard URL
-   downloads the whole set, or copy them in via Files), then select **any**
-   shard; llama.cpp loads the set. Missing shards are named in the log.
+   downloads the whole set, or copy them in via Files), then select the model.
+   The library lists each shard separately; selecting shard 2/3 is resolved to
+   shard 1 before the probe and load, because `llama_model_load_from_file`
+   rejects any other shard (`illegal split file idx ... model must be loaded
+   with the first split`) and finds the rest from the first one's name. Missing
+   shards are named in the log.
 2. Start conservatively: a small context (32k) and MTP off, then raise the
    context once the first run stays alive. The plan clamps any context the
    budget cannot back.
@@ -124,8 +133,11 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    … across all shards`, `MoE experts pinned to the CPU`, the expert cache line,
    `creating context (… ubatch … …)`, `context ready`.
 5. A load that returns NULL is recoverable (the app reports it); a jetsam is
-   not. If the load dies, record the last log lines — they say whether the
-   probe, the expert placement or the context failed.
+   not. The error now carries llama.cpp's last native line for that load (for
+   example `illegal split file idx ...`), and every native line is written at
+   error level, so the reported reason is the loader's, not a guess. If the
+   load dies, record the last log lines — they say whether the probe, the
+   expert placement or the context failed.
 
 ## Rules for changing this
 
@@ -139,6 +151,11 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 - `n_ubatch` must be 1 whenever CPU slots > 0 (`ExpertStreamSpec.microBatch`).
   A device cache (`moe_cache_size`) keeps the batch: it skips a wide layer
   instead of aborting.
+- **A split model starts at its first shard.** `GGUFShardSpec.loadPath`
+  resolves a selection of shard 2/3 to shard 1 before the probe and the load:
+  `llama_model_load_from_file` rejects every other index and then discovers the
+  rest from the first shard's name. It resolves even when shard 1 is missing, so
+  the loader names the file to fetch instead of failing on the split index.
 - The CPU slot cache and the device cache never run at once: the device cache
   uses the slot budget and the CPU slots stay 0.
 - Add a row to `docs/PERFORMANCE.md` before quoting any device number.

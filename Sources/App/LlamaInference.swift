@@ -22,7 +22,7 @@ final class LlamaInference: @unchecked Sendable {
 
     enum InferenceError: Error, LocalizedError {
         case backendInit
-        case modelLoad(String)
+        case modelLoad(String, reason: String?)
         case contextInit
         case tokenize
         case decode
@@ -37,7 +37,12 @@ final class LlamaInference: @unchecked Sendable {
         var errorDescription: String? {
             switch self {
             case .backendInit:           return "Failed to initialize llama backend."
-            case .modelLoad(let p):      return "Failed to load model \((p as NSString).lastPathComponent). The architecture may be unsupported by this llama.cpp build."
+            case .modelLoad(let p, let reason):
+                let name = (p as NSString).lastPathComponent
+                if let reason, !reason.isEmpty {
+                    return "Failed to load model \(name): \(reason)"
+                }
+                return "Failed to load model \(name). llama.cpp returned no reason; see the server log."
             case .contextInit:           return "Failed to create llama context."
             case .tokenize:              return "Failed to tokenize input."
             case .decode:                return "llama_decode failed: the Metal backend hit a GPU error and the engine context was reset. Retry the request."
@@ -316,7 +321,16 @@ final class LlamaInference: @unchecked Sendable {
             FileLogger.shared.debug("[llama] \(msg)")
         }, nil)
 
-        self.modelName = (modelPath as NSString).lastPathComponent
+        // A split model is listed shard by shard, but llama.cpp starts a split
+        // set only from its first shard (`split.no == 0`) and discovers the
+        // rest from that shard's name. Without this, selecting shard 2/3 fails
+        // the load and used to be reported as an unsupported architecture.
+        let loadPath = GGUFShardSpec.loadPath(for: modelPath)
+        if loadPath != modelPath {
+            FileLogger.shared.info(
+                "selected shard '\((modelPath as NSString).lastPathComponent)' is not the first split; loading the set from '\((loadPath as NSString).lastPathComponent)'")
+        }
+        self.modelName = (loadPath as NSString).lastPathComponent
 
         // Memory budget. iOS jetsam-kills (SIGKILL — uncatchable) apps at a
         // per-process limit well below total RAM, and that limit is Apple's
@@ -403,7 +417,7 @@ final class LlamaInference: @unchecked Sendable {
         // loader cannot silently fall back to a resident read of that size; the
         // post-load check is the one that decides whether the *model* (all
         // shards, not this file) fits.
-        let modelSet = Self.modelSetSize(path: modelPath)
+        let modelSet = Self.modelSetSize(path: loadPath)
         let modelFileBytes = modelSet.bytes
         if modelSet.expected > 1 {
             let f = ByteCountFormatter.string(fromByteCount: Int64(modelSet.bytes), countStyle: .file)
@@ -457,7 +471,7 @@ final class LlamaInference: @unchecked Sendable {
         // far too large to allocate as a GPU buffer and reclaim later.
         var cpuOnlyExperts = false
         if admission != .resident {
-            if let probe = Self.probeModel(path: modelPath, useMtp: useMtp) {
+            if let probe = Self.probeModel(path: loadPath, useMtp: useMtp) {
                 cpuOnlyExperts = ExpertStreamSpec.pinsExpertsToCPU(modelBytes: probe.bytes,
                                                                    physicalRAM: totalRAM)
                 let f = ByteCountFormatter.string(fromByteCount: Int64(probe.bytes), countStyle: .file)
@@ -494,11 +508,23 @@ final class LlamaInference: @unchecked Sendable {
         // never "without any log", and it's readable on-device (no Mac needed).
         FileLogger.shared.info("loading model '\(self.modelName)' (requested ctx \(requestedContext), budget \(initBudget / (1024 * 1024)) MB)")
 
+        // Start the native tail at this load: a NULL is explained by this
+        // load's own error line, not by an earlier request's last message.
+        Self.nativeLogRing.withLock { (lines: inout [String]) in lines.removeAll() }
+
         let modelLoadStart = Date()
-        guard let loadedModel = Self.loadModel(modelPath, params: modelParams,
+        guard let loadedModel = Self.loadModel(loadPath, params: modelParams,
                                                cpuOnlyExperts: cpuOnlyExperts) else {
+            let reason = Self.nativeLogRing.withLock { (lines: inout [String]) -> String? in
+                lines.last
+            }
+            for line in NativeLogRing.dump(Self.nativeLogRing.withLock { (lines: inout [String]) -> [String] in
+                lines
+            }) {
+                FileLogger.shared.error(line)
+            }
             FileLogger.shared.error("model load returned NULL for '\(self.modelName)'")
-            throw InferenceError.modelLoad(modelPath)
+            throw InferenceError.modelLoad(loadPath, reason: reason)
         }
         let modelLoadSeconds = Date().timeIntervalSince(modelLoadStart)
         FileLogger.shared.info("model loaded OK: '\(self.modelName)'")
@@ -1311,8 +1337,8 @@ final class LlamaInference: @unchecked Sendable {
     /// run `deinit`. Call this before discarding the instance so a subsequent
     /// model load starts with a clean memory budget — otherwise the old model is
     /// still resident when the next one loads, the real allocation fails, and
-    /// `llama_model_load_from_file` returns NULL (surfaced as a misleading
-    /// "architecture may be unsupported" error). Idempotent.
+    /// `llama_model_load_from_file` returns NULL (surfaced as a generic
+    /// model-load error). Idempotent.
     ///
     /// The caller MUST ensure no generation is in flight on the inference queue
     /// before calling this (the HTTP server drains its queue in `stop()`).
