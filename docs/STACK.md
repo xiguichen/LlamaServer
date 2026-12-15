@@ -107,6 +107,12 @@ The whole engine runs in-process: `import llama`, no separate server binary.
 - **Why the pin is a decision, not a detail:** the tag must publish an
   `xcframework.zip` asset, and bumping it can require adapting our Swift for API
   drift. See `docs/ENGINE.md` (*Vendored llama.cpp*).
+- **When the fork must move:** if a feature or fix we need is missing upstream in
+  our fork (for example the MoE read-ahead/Metal-cache path), update
+  `xiguichen/llama.cpp` first, publish a release that ships the
+  `llama-<tag>-xcframework.zip` + `.sha256` + `VERSION` assets, then point this
+  app at it by setting `LLAMA_TAG=<tag>` (or letting `latest` advance). Do not
+  hand-patch the vendored framework; the fork release is the source of truth.
 - **Two upstream limits that shaped this codebase** (details in
   `docs/TOOL-CALLS.md` and `docs/MEMORY.md`):
   1. `llama_chat_apply_template` takes **no `tools` parameter**, and the

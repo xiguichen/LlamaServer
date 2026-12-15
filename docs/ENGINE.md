@@ -261,7 +261,9 @@ next `llama_model_load_from_file` to return NULL (OOM).
 resolves through the `VERSION` asset of the newest
 [xiguichen/llama.cpp](https://github.com/xiguichen/llama.cpp) release. It can
 also be set to a concrete tag. Changing the tag may require adapting
-`Sources/App/LlamaInference.swift` for API drift.
+`Sources/App/LlamaInference.swift` for API drift. If a needed llama.cpp fix or
+feature is missing, update the fork and publish a new xcframework release first
+(see `docs/STACK.md`).
 
 ## Startup
 

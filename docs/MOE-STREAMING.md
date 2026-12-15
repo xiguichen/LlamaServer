@@ -76,16 +76,18 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 
 ## Gaps (in order of risk)
 
-1. **Metal transport.** The app side is wired: *Device expert cache (MoE)* sets
-   `moe_cache_size` from the same slot plan, zeroes the CPU slots, and restores
-   batched prefill (`n_ubatch = batchSize`). The fork builds the next cached
-   layer's router logits, calls `plan_prefetch`, and since 2026-12-14 queues the
-   reads without blocking the copy callback (`moe_cache_prefetch`, default off;
-   flushed before the next layer's plan) and the app sets both params from the
-   same plan. It is compile-checked on the CPU backend only: the reader has no
-   test and nothing has run on a device, so whether the read-ahead wins or loses
-   on a phone is **unknown**. Next: a CPU-backend integration test of the
-   reader, then a device A/B of the toggle with prefetch on and off.
+1. **Metal transport / read-ahead validation.** The app side is wired: *Device
+   expert cache (MoE)* sets `moe_cache_size` from the same slot plan, zeroes the
+   CPU slots, and restores batched prefill (`n_ubatch = batchSize`). The fork
+   builds the next cached layer's router logits, calls `plan_prefetch`, and
+   queues the reads without blocking the copy callback (`moe_cache_prefetch`,
+   default off; flushed before the next layer's plan); the app sets both params
+   from the same plan. It is compile-checked on the CPU backend only: the reader
+   has no test and nothing has run on a device, so whether the read-ahead wins
+   or loses on a phone is **unknown**. Next: a CPU-backend integration test of
+   the reader in the fork, then a device A/B of the toggle with prefetch on and
+   off. If the fork lacks the needed fix/param, update the fork and publish a
+   new xcframework release before bumping this app (`docs/STACK.md`).
 2. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
 3. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
