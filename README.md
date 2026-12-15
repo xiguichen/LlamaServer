@@ -5,8 +5,8 @@ HTTP API**. Built around [llama.cpp](https://github.com/xiguichen/llama.cpp) (fo
 
 - **No Mac required to build.** The app is built in **GitHub Actions** on a macOS
   runner and produces an **unsigned `.ipa`**.
-- **No Apple Developer account / no code signing in CI.** Re-signing happens later,
-  on-device, with a sideloading tool (AltStore, Sideloadly, ESign, etc.).
+- **No Apple Developer account / no code signing in CI.** Re-signing happens later
+  with a sideloading tool (iLoader, AltStore, Sideloadly, ESign, etc.).
 - **UI** to pick a `.gguf` model, set port/context size, and **Start/Stop** the server.
 - **HTTP** server reachable from other machines on the same network (no cert hassle).
 
@@ -100,7 +100,9 @@ a real IPA, and PUTs it. Then, on the phone:
 
 1. **Files → On My iPhone → LlamaServer → updates**.
 2. Tap **`LlamaServer-unsigned.ipa`** → AltStore installs it **in place**, so your
-   models stay.
+   models stay. (This tap needs AltStore Classic 2.2+ installed; it is also what
+   keeps the memory entitlement. Without AltStore, install the same file over USB
+   with iLoader.)
 
 Details worth knowing:
 
@@ -111,7 +113,7 @@ Details worth knowing:
   `LlamaServer-unsigned.prev.ipa` — tap that one to go back.
 - **These routes exist only while the server runs**, and the server only starts
   after a model loads. If a build will not start a model, this path cannot reach the
-  phone; install once over a cable/AltStore instead.
+  phone; install once over USB with iLoader instead.
 - **No auth, 128 MB cap** — same trust model as the rest of the API.
 
 ---
@@ -174,13 +176,27 @@ The pipeline:
 
 ## Install on your iPhone (no paid account)
 
-The `.ipa` is **unsigned**; sign + install it on-device with any of:
+The `.ipa` is **unsigned**; sign + install it with any tool that keeps the
+`increased-memory-limit` entitlement. Only those get the device's larger memory
+tier; a signer that drops it clamps the app to the ~3 GB base budget, and the
+inference log then prints `entitlement ABSENT`.
 
-- **[Sideloadly](https://sideloadly.io/)** (Windows/macOS) — sign with your free
-  Apple ID and install over USB. Free-account apps expire after 7 days; just
-  re-install when needed.
-- **[AltStore](https://altstore.io/)** — similar, with on-device refresh.
+- **[iLoader](https://github.com/nab138/iloader/releases)** (Windows/macOS/Linux)
+  — recommended, and the maintained replacement for Impactor. Install iTunes for
+  the USB drivers, sign in with your free Apple ID, **Import IPA**, pick
+  `LlamaServer-unsigned.ipa`. Since 2.4.1 it enables Increased Memory Limit on
+  the App ID by default, then signs and installs in place over the existing build
+  (same bundle ID → models survive). Verified on device 2026-12-15.
+- **[AltStore Classic 2.2+](https://altstore.io/)** — also keeps the entitlement,
+  and is the only tool that can install a `.ipa` tapped in the Files app (the
+  [LAN self-upgrade](#pushing-a-new-build-onto-the-phone) path). Needs a
+  computer running AltServer on the same Wi-Fi.
+- **Sideloadly / i4 (爱思助手) do not** carry the entitlement on a free Apple ID —
+  the install still works, just with the base memory budget.
 - **ESign / TrollStore** (device/iOS-version dependent).
+
+A free Apple ID signature expires after 7 days; re-install to renew, and always
+install **over** the app — uninstalling deletes `Documents/`, models included.
 
 After install — three ways to add a model, then run it:
 

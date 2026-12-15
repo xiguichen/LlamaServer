@@ -375,7 +375,8 @@ final class LlamaInference: @unchecked Sendable {
             FileLogger.shared.warn(
                 "increased-memory-limit entitlement appears MISSING: measured ceiling " +
                 "\(initCeiling.bytes)B is below half of physical \(totalRAM)B. " +
-                "Re-sign with AltStore 2.3+ (AltSign >= b2c8861793) or Xcode Personal Team.")
+                "Re-sign with iLoader 2.4.1+ (Import IPA), AltStore 2.3+ " +
+                "(AltSign >= b2c8861793) or Xcode Personal Team.")
         }
 
         // The read-only probe that separates the two causes, in one greppable

@@ -5,6 +5,8 @@
 # The app stores it in Documents/updates/ (see Sources/App/UpdateSpec.swift), which
 # the Files app shows — open Files on the iPhone, tap the .ipa, and AltStore
 # installs it in place (your models stay). No cable, no AirDrop, no AltServer.
+# The tap needs AltStore Classic 2.2+; with no AltStore on the phone, install the
+# same file over USB with iLoader instead.
 #
 # Usage:
 #   scripts/upload-ipa.sh --url http://192.168.3.3:8443
@@ -172,6 +174,8 @@ cat <<'EOS'
   1. Open Files on the iPhone.
   2. On My iPhone -> LlamaServer -> updates -> tap LlamaServer-unsigned.ipa
   3. AltStore imports the file, re-signs it, and installs it over the current build.
+     (Requires AltStore Classic 2.2+, which also keeps the memory entitlement.
+     Without AltStore, move the file to a computer and use iLoader's "Import IPA".)
 
   Why the .ipa can sit inside the app it replaces (AltStore source, not a guess):
   - No uninstall is involved. AltStore's sideload path installs *over* the existing

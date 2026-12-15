@@ -6,8 +6,8 @@
 # ad-hoc signed (-) with LlamaServer.entitlements so the entitlements blob lands
 # in the main binary's LC_CODE_SIGNATURE. That is the only place AltSign reads
 # entitlements from (ldid::Entitlements on CFBundleExecutable — it never looks at
-# archived-expanded-entitlements.xcent), so re-signers like AltStore 2.3+ can
-# carry increased-memory-limit over. No Apple account or profile needed.
+# archived-expanded-entitlements.xcent), so re-signers like iLoader and AltStore 2.3+
+# can carry increased-memory-limit over. No Apple account or profile needed.
 #
 # xcodebuild itself cannot do this: ad-hoc signing for the iphoneos SDK is
 # rejected at build time ("Ad Hoc code signing is not allowed with SDK ..."),

@@ -42,6 +42,9 @@ or for a first-ever install (nothing is on the phone to receive the upload).
 
 - `gh` authenticated (`gh auth status`) for the download path; `curl` and `unzip`.
 - The phone on the same LAN, and **the server running in the app**.
+- **AltStore Classic 2.2+ installed** to handle the tap (it also keeps the memory
+  entitlement). With no AltStore, install the uploaded file over USB with iLoader
+  instead — the upload step is then only a way to get the IPA onto the phone.
 - The deployed build must already have these routes. They are new — a build from
   before them answers `404`.
 
@@ -112,7 +115,10 @@ curl -s 'http://<iphone-ip>:8443/logs?name=server&tail=40' | grep updates
 
 1. Open **Files** on the iPhone.
 2. **On My iPhone → LlamaServer → updates**.
-3. Tap **`LlamaServer-unsigned.ipa`** → AltStore offers to install it.
+3. Tap **`LlamaServer-unsigned.ipa`** → AltStore offers to install it. (AltStore
+   Classic 2.2+ must be installed; it is also what keeps the memory entitlement.
+   Without it, install the same file over USB with iLoader — `Import IPA` — which
+   installs in place too.)
 4. The install is **in place**: AltStore's sideload path installs *over* the existing
    app and never uninstalls it, so the data container (models, logs, the `.prev`
    slot) is preserved.
@@ -133,7 +139,7 @@ Every upload rotates the build it replaces to **`LlamaServer-unsigned.prev.ipa`*
 install the `.prev` file the same way — tap it in Files.
 
 Note the container caveat above: if a broken build somehow requires an uninstall,
-the `.prev` copy goes with it, and recovery means a cable/AltStore from a Mac.
+the `.prev` copy goes with it, and recovery means a USB install with iLoader.
 
 ## Why the file name carries no build hash
 
@@ -148,7 +154,7 @@ in `GET /v1/updates`, and in the log line instead.
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `could not reach http://…` | engine stopped, or phone off the LAN, or wrong IP | start the server in the app; check the address shown in the app |
-| `404` on the PUT | deployed build predates these routes | upload this build via AltStore from a Mac once; check `system_fingerprint` / the `Model loaded … build llamaserver-<sha>` line |
+| `404` on the PUT | deployed build predates these routes | install this build once over USB with iLoader; check `system_fingerprint` / the `Model loaded … build llamaserver-<sha>` line |
 | `400` `missing ?build=` | `--build` empty and no run resolved | pass `--build <sha>` |
 | `400` `body is not an IPA` | the download saved an error page, not a zip | `gh run view <id>`; the device refuses the file rather than replacing a working build |
 | `413` | over the 128 MB cap | nothing today is near it (~4 MB); a genuinely huge upload needs the cap raised in `UpdateSpec` |
