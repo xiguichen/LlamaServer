@@ -50,9 +50,11 @@ enum GGUFHeader {
 
     private static let magic: [UInt8] = Array("GGUF".utf8)
 
-    /// Cap on bytes read from the file. Larger than any real header before the
-    /// tensor data; past it the answer is simply "not a split member".
-    static let maxScanBytes = 16 << 20
+    /// Cap on bytes read from the file. A full Qwen4 header — tokenizer block
+    /// first, the split keys appended after it — is ~11 MB; the walk stops at
+    /// the last split key or at the end of the key/value block, so this only
+    /// bounds pathological files. Past it the answer is "not a split member".
+    static let maxScanBytes = 32 << 20
 
     /// Split metadata of the GGUF at `path`, or nil when the file is not a
     /// readable GGUF or does not declare a multi-file set.

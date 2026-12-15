@@ -127,7 +127,9 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    split file name`; the app now reads `split.count` from the header and says
    that the other shards are missing. Imports are also renamed to the canonical
    `<name>-0000N-of-0000M.gguf` from `split.no`, so three files that arrived with
-   the same or deduped names still pair up.
+   the same or deduped names still pair up. That scan covers any shard count and
+   any repo: unsloth's per-quant folders split into 2 files, and their headers
+   carry a full ~11 MB tokenizer block before the `split.*` keys.
 2. Start conservatively: a small context (32k) and MTP off, then raise the
    context once the first run stays alive. The plan clamps any context the
    budget cannot back.

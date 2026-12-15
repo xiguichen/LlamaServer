@@ -86,7 +86,11 @@ final class ModelStore {
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
 
         var name = source.lastPathComponent
-        if let split = GGUFHeader.split(path: source.path), split.count > 1 {
+        // A canonical shard name is already what llama.cpp needs, and reading
+        // the header of every import (the tokenizer block can be ~11 MB) buys
+        // nothing there.
+        if GGUFShardSpec.parse(fileName: name) == nil,
+           let split = GGUFHeader.split(path: source.path), split.count > 1 {
             let canonical = GGUFShardSpec.canonicalName(
                 base: GGUFShardSpec.baseName(from: name),
                 index: split.index, count: split.count)
