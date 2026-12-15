@@ -66,12 +66,22 @@ in `LC_CODE_SIGNATURE` (`scripts/package-ipa.sh`) — the place re-signers read
 entitlements from. The install only gets the device's entitled tier if the
 re-signer carries that entitlement into its own signature:
 
-- **AltStore 2.3+** (AltSign >= b2c8861793) carries it; **SideStore does not**.
+- **The capability lives on the App ID.** A signer only carries
+  `increased-memory-limit` if the App ID's provisioning profile includes it, and
+  the profile only includes what the App ID has enabled at Apple. AltStore 2.2+
+  and Impactor (`claration/impactor`, formerly PlumeImpactor) enable it for free
+  Apple IDs; Sideloadly does not (its custom-entitlement option is paid-only);
+  SideStore does not.
 - **i4 / 爱思助手 does not** (field report 2026-12-15: the sign succeeded, but the
-  budget fell to ~3 GB, the base un-entitled tier). A signer that rebuilds
-  entitlements from the provisioning profile alone drops it.
-- A paid Apple ID with *Increased Memory Limit* enabled on the App ID puts the
-  entitlement in the profile, so any signer using that profile keeps it.
+  budget fell to ~3 GB, the base un-entitled tier) — its profile for the App ID
+  has no such capability.
+- **Free fix without switching signers:** sideload *GetMoreRam*
+  (`hugeBlack/GetMoreRam`) with the same Apple ID, Settings → App IDs → Refresh →
+  this app's **explicit** App ID (a wildcard cannot take the capability) → *Add
+  Increased Memory Limit*, then reinstall the app (not a refresh). It takes one
+  of a free account's three app slots; delete it afterwards. A paid Apple ID
+  with *Increased Memory Limit* enabled on the App ID achieves the same and
+  survives refreshes.
 
 Verify on every install — the inference log at model load prints:
 
