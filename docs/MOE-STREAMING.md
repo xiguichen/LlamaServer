@@ -11,6 +11,14 @@ under the header's canonical shard name, and a renamed shard is refused with a
 message that names the missing set instead of the loader's "invalid split file
 name". Next: CI build + the on-device load in *How to try it*.
 
+**2026-12-16:** the first device run of the device cache ended in a `SIGABRT`
+(10:30:25, iPhone18,2 / iPhone OS 27.0.1 (24A446)), not in a wrong token: after a
+GPU fault the app's decode-failure recovery called `llama_free`, whose
+expert-cache teardown waits on an upload event the reset can never signal and
+`GGML_ABORT`s (*Gaps* 2). The app now abandons that context instead of freeing
+it; the fork side is still unfixed, so the device cache needs an engine restart
+after a reset until that release ships.
+
 ## Target
 
 `Qwen/Qwen4-35B-A3B` Q4_K_M: 32.9 GB across 3 shards, 40 MoE layers, 256
@@ -95,18 +103,32 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    the reader in the fork, then a device A/B of the toggle with prefetch on and
    off. If the fork lacks the needed fix/param, update the fork and publish a
    new xcframework release before bumping this app (`docs/STACK.md`).
-2. **No device measurement.** Load, resident set, prefill rate and decode rate
+2. **The reader's teardown aborts after a GPU reset** (device finding,
+   2026-12-16 10:30:25, first device run of the device cache). `llama_free` →
+   `~moe_cache_reader` waits on the Metal upload event of each busy staging slot;
+   a reset discards the command buffer that would signal it, the 60 s wait fails
+   and `ggml_metal_device_event_synchronize` `GGML_ABORT`s. The app now abandons
+   that context instead of freeing it (`DecodeFailurePolicy`,
+   `docs/ENGINE.md` → *Decode failure*): no crash, but the bank + KV leak and the
+   engine needs a restart, so the device cache cannot recover in place.
+   **Fork fix (next):** in `~moe_cache_reader`, synchronize the backend
+   (`ggml_backend_synchronize(backend)`, which returns early in the error state)
+   instead of each slot's event before freeing the events, then publish a
+   release and pin `LLAMA_TAG` to it; flip `DecodeFailurePolicy` back to
+   `.rebuildContext` and delete the abandon path. Nothing of this has been built
+   or run on a device yet.
+3. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
-3. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
+4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
    avoids it; on the CPU path a long prompt may still take minutes.
-4. **Dense weights stay mapped.** `MMAP_RESIDENT` (3.1 GB private) is documented
+5. **Dense weights stay mapped.** `MMAP_RESIDENT` (3.1 GB private) is documented
    but not used: it must be charged against the budget and measured under
    device pressure first.
-5. **MTP is not validated** on this architecture; the draft context keeps
+6. **MTP is not validated** on this architecture; the draft context keeps
    `expert_cache_slots = 0` and `moe_cache_size = 0`.
-6. **Other MoE architectures** stay at 0 slots until their slice cost is
+7. **Other MoE architectures** stay at 0 slots until their slice cost is
    measured; they still stream through the mapping.
-7. **Shard downloads.** One shard URL now pulls the whole set and skips
+8. **Shard downloads.** One shard URL now pulls the whole set and skips
    shards already in `Models/` (`ShardDownloadSpec`), so Qwen4 needs one paste,
    not three. An interrupted set resumes by entering the URL again; iOS
    terminating the app mid-set does not continue the remaining shards by itself.
@@ -176,4 +198,8 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
   the count read from `split.count` (`GGUFHeader`).
 - The CPU slot cache and the device cache never run at once: the device cache
   uses the slot budget and the CPU slots stay 0.
+- **Never `llama_free` a device-cache context after a failed decode.** Its
+  expert-cache teardown waits on a Metal upload event that a GPU reset never
+  signals and `GGML_ABORT`s; abandon the context instead
+  (`DecodeFailurePolicy`, `docs/ENGINE.md`).
 - Add a row to `docs/PERFORMANCE.md` before quoting any device number.
