@@ -249,30 +249,17 @@ one retry only when the failure is `.decode` and nothing was delivered yet (a
 delivered token cannot be unsent). A prompt larger than the context throws
 `.contextTooFull` (400), never `.decode`.
 
-**Exception — the device MoE cache.** With `moe_cache_size > 0` the fork's
-expert cache owns a staging ring of pinned slots with a recorded Metal event per
-upload. Its teardown (`~llama_moe_cache` → `~moe_cache_reader` →
-`ggml_backend_event_synchronize`) waits up to 60 s on every slot that is still
-`busy` and then `GGML_ABORT`s. A GPU reset discards exactly the command buffers
-that would signal those events, so `llama_free()` after such a fault aborts the
-process — device crash 2026-12-16 10:30:25:
-
-```
-ggml_abort ← ggml_metal_device_event_synchronize ← moe_cache_reader::reset
-          ← ~llama_moe_cache ← ~llama_context ← llama_free
-          ← recreateContext ← recoverFromDecodeFailure ← generateOnce
-```
-
-Rebuilding cannot help: `take_slot` takes the same event wait before a slot is
-reused, so the context cannot serve another token either. `DecodeFailurePolicy`
-therefore returns `.abandonContext` when the context has a device cache: the
-context is dropped **without** `llama_free`, `contextValid`/`contextAbandoned`
-make `generate()` fail fast and `unload()` skip the free, and the request fails
-with `.engineUnavailable` (not retryable) telling the client to restart. The
-bank and KV stay leaked for the process lifetime. Removing this guard requires a
-fork release that (1) drops the cache in `~llama_context` while its backends are
-still alive and (2) waits for the staging ring with `ggml_backend_synchronize`
-instead of the per-slot event — see `docs/MOE-STREAMING.md`.
+**GPU fault with the device MoE cache.** Fixed in fork release `b13140`: before
+it, `llama_free` → `~llama_moe_cache` → `~moe_cache_reader` waited on the Metal
+upload event of every busy staging slot. A GPU reset discards exactly the command
+buffers that would signal those events, so the 60 s wait ended in `GGML_ABORT`
+(device crash 2026-12-16 10:30:25, `ggml_metal_device_event_synchronize` under
+`moe_cache_reader::reset`). `b13140` waits on the backend instead
+(`ggml_backend_synchronize` returns early in the error state) and destroys the
+cache in `~llama_context` while the backends it waits on are still alive. The
+context recreate above therefore recovers a device-cache model like any other;
+`LLAMA_TAG` is pinned to that release for this reason — see
+`docs/MOE-STREAMING.md`.
 
 ### Unloading
 

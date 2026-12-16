@@ -33,11 +33,6 @@ final class LlamaInference: @unchecked Sendable {
         /// Generation was aborted because the server is shutting down. Not a
         /// failure: callers should finish the response without an error.
         case cancelled
-        /// The GPU reset while the device MoE expert cache had an upload in
-        /// flight. That context cannot be freed (its teardown aborts) and cannot
-        /// decode either (slot reuse waits on the same discarded upload), so it
-        /// is leaked and the engine needs a restart — see `DecodeFailurePolicy`.
-        case engineUnavailable(String)
 
         var errorDescription: String? {
             switch self {
@@ -51,7 +46,6 @@ final class LlamaInference: @unchecked Sendable {
             case .contextInit:           return "Failed to create llama context."
             case .tokenize:              return "Failed to tokenize input."
             case .decode:                return "llama_decode failed: the Metal backend hit a GPU error and the engine context was reset. Retry the request."
-            case .engineUnavailable(let m): return m
             case .insufficientMemory(let m): return m
             case .contextTooFull(let m):    return m
             case .cancelled:                return "Generation was cancelled because the server is stopping."
@@ -1192,11 +1186,6 @@ final class LlamaInference: @unchecked Sendable {
     /// successful generation), so serializing it would label a larger state with
     /// stale token metadata and restore it at the wrong positions later.
     func recreateContext(captureDenseSnapshot: Bool = true) throws {
-        // An abandoned context must never be freed (its expert cache teardown
-        // aborts) and nothing may decode into it — refuse instead of recreating.
-        guard !contextAbandoned else {
-            throw InferenceError.engineUnavailable(Self.abandonedContextMessage)
-        }
         // Start timing the entire recreate operation
         let recreateStart = Date()
 
@@ -1301,21 +1290,13 @@ final class LlamaInference: @unchecked Sendable {
     /// that, so the next generation (the retry — see `DecodeRetry`) can succeed.
     /// Best-effort: logs if recreation itself fails (a genuinely unrecoverable
     /// condition).
-    ///
-    /// Returns the error the decode site should throw: `.decode` once the
-    /// context is rebuilt (retryable, see `DecodeRetry`), or `.engineUnavailable`
-    /// when the context had to be abandoned instead (device MoE cache — see
-    /// `DecodeFailurePolicy`).
-    private func recoverFromDecodeFailure() -> InferenceError {
+    private func recoverFromDecodeFailure() {
         FileLogger.shared.error("llama_decode failed — recreating context to recover")
         // The reason lives only in llama.cpp's own log, routed at `.debug`, so a
         // default-level device log shows nothing but the return code. Dump the
         // tail at error level (always written, mirrored to the in-app panel).
         for line in NativeLogRing.dump(Self.nativeLogRing.withLock { $0 }) {
             FileLogger.shared.error(line)
-        }
-        if DecodeFailurePolicy.recovery(deviceCacheBytes: expertCacheBytes) == .abandonContext {
-            return abandonContextAfterGpuFault()
         }
         do {
             // The cache and `cachedTokenIds` disagree here (the failure happened
@@ -1324,51 +1305,7 @@ final class LlamaInference: @unchecked Sendable {
         } catch {
             FileLogger.shared.error("context recreation after decode failure FAILED: \(error.localizedDescription)")
         }
-        return .decode
     }
-
-    /// Drops the live context without freeing it, after a `llama_decode` failed
-    /// with the device expert cache on.
-    ///
-    /// `llama_free()` would destroy the fork's `llama_moe_cache`, whose reader
-    /// waits (60 s) on the Metal upload event of every staging slot that is
-    /// still busy, then `GGML_ABORT`s when it never signals — which is exactly
-    /// what a GPU reset does to the command buffers that would have signalled it
-    /// (device crash 2026-12-16 10:30:25, `ggml_abort` in
-    /// `ggml_metal_device_event_synchronize` under `~moe_cache_reader`). Slot
-    /// reuse in `take_slot` waits on the same event, so the context cannot serve
-    /// another token either: leak it for the process lifetime and tell the client
-    /// the engine has to be restarted.
-    private func abandonContextAfterGpuFault() -> InferenceError {
-        // The MTP draft is built with `moe_cache_size = 0`, so its teardown has
-        // no staging ring and is safe. Free it first and reclaim its graph
-        // workspace; it also must never outlive the target it references.
-        if let dft = mtpContext {
-            llama_free(dft)
-            mtpContext = nil
-        }
-        mtpEnabled = false
-        // Deliberately no `llama_free(context)`. `contextValid = false` makes
-        // `generate()` fail fast and makes `unload()` skip the free (a second
-        // free would abort the same way).
-        contextValid = false
-        contextAbandoned = true
-        // Nothing that describes the abandoned cache may survive: it must not be
-        // reused as a prefix and must not be snapshotted.
-        cachedTokenCount = 0
-        cachedTokenIds = []
-        draftResidentTokens = []
-        draftPromptBoundaryH = [:]
-        discardPromptSnapshot()
-        let bankMB = expertCacheBytes / (1024 * 1024)
-        FileLogger.shared.error("device MoE context ABANDONED instead of freed: the expert cache's teardown waits on an upload the GPU reset discarded, and freeing it aborts. Its \(bankMB) MB bank and KV stay leaked for the process lifetime — restart the app (device expert cache is on).")
-        return .engineUnavailable(Self.abandonedContextMessage)
-    }
-
-    /// Message for a request that arrives after the context was abandoned (see
-    /// `abandonContextAfterGpuFault`). Static so both the throwing path and the
-    /// fail-fast guard in `generateOnce` say the same thing.
-    static let abandonedContextMessage = "The GPU was reset while the MoE expert cache was uploading and the engine context could not be released safely. Restart the app, or turn off the device expert cache and start the server again."
 
     /// True when `error` is the backend decode failure `recoverFromDecodeFailure()`
     /// rebuilds the context for — as opposed to a client/input error such as
@@ -1409,14 +1346,6 @@ final class LlamaInference: @unchecked Sendable {
     /// use-after-free) and `unload()` skips the free (instead of double-freeing).
     private(set) var contextValid = true
 
-    /// Set when a GPU fault forced `recoverFromDecodeFailure()` to abandon the
-    /// context instead of freeing it (device MoE cache — see
-    /// `DecodeFailurePolicy`). The pointer is deliberately leaked: `llama_free`
-    /// would abort in the expert cache's teardown, so the engine is dead until
-    /// the process restarts. Kept separate from `contextValid` so `unload()` can
-    /// say why it skipped the free.
-    private(set) var contextAbandoned = false
-
     /// Deterministically frees the llama context and model RIGHT NOW, releasing
     /// the (often multi-GB) Metal/CPU allocation instead of waiting for ARC to
     /// run `deinit`. Call this before discarding the instance so a subsequent
@@ -1441,13 +1370,8 @@ final class LlamaInference: @unchecked Sendable {
         mtpEnabled = false
         // Only free the context if it's still live: a failed recreateContext()
         // may have already freed it (contextValid == false), and freeing again
-        // would be a double-free. An abandoned context (device MoE cache after a
-        // GPU fault) must not be freed at all — see `DecodeFailurePolicy`.
-        if contextValid {
-            llama_free(context)
-        } else if contextAbandoned {
-            FileLogger.shared.warn("unload: leaving the abandoned MoE context leaked — llama_free would abort in the expert cache teardown; the app has to restart to reclaim it")
-        }
+        // would be a double-free.
+        if contextValid { llama_free(context) }
         llama_model_free(model)
         // Drop the on-disk prompt-state snapshot (if any) so tmp doesn't accrue
         // stale multi-MB state files across model reloads. `hasSnapshot` can be
@@ -1887,10 +1811,6 @@ final class LlamaInference: @unchecked Sendable {
         // A prior recreateContext() may have failed and left no live context.
         // Fail fast with a clear error instead of decoding into a freed pointer.
         guard contextValid else {
-            if contextAbandoned {
-                FileLogger.shared.error("generate called after the context was abandoned following a GPU fault — engine needs a restart")
-                throw InferenceError.engineUnavailable(Self.abandonedContextMessage)
-            }
             FileLogger.shared.error("generate called with no valid context (recreate previously failed)")
             throw InferenceError.contextInit
         }
@@ -2189,7 +2109,8 @@ final class LlamaInference: @unchecked Sendable {
                     }
                 }
                 guard status == 0 else {
-                    throw recoverFromDecodeFailure()
+                    recoverFromDecodeFailure()
+                    throw InferenceError.decode
                 }
                 lastChunkCount = count
                 if mirrorPrompt {
@@ -2631,7 +2552,7 @@ final class LlamaInference: @unchecked Sendable {
                             let fallbackRC = decodeSingleTarget(idLast, nextPos)
                             let phaseVerify = CFAbsoluteTimeGetCurrent() - phaseFallbackStart
                             guard fallbackRC == 0 else {
-                                throw recoverFromDecodeFailure()
+                                recoverFromDecodeFailure(); throw InferenceError.decode
                             }
                             let phaseFallbackGpuStart = CFAbsoluteTimeGetCurrent()
                             llama_synchronize(context)
@@ -2673,7 +2594,7 @@ final class LlamaInference: @unchecked Sendable {
                         let verifyRC = decodeVerify([idLast] + drafts, nextPos)
                         let phaseVerify = CFAbsoluteTimeGetCurrent() - phaseVerifyStart
                         guard verifyRC == 0 else {
-                            throw recoverFromDecodeFailure()
+                            recoverFromDecodeFailure(); throw InferenceError.decode
                         }
                         // Explicit wait (free: the first row's logits read
                         // would wait anyway), billed to verify-gpu, not sample.
@@ -2999,7 +2920,8 @@ final class LlamaInference: @unchecked Sendable {
                 }
             }
             guard stepDecode == 0 else {
-                throw recoverFromDecodeFailure()
+                recoverFromDecodeFailure()
+                throw InferenceError.decode
             }
             // All decoded tokens are now resident in the KV cache.
             decodedGenerated = generated

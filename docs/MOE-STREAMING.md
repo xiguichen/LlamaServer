@@ -14,10 +14,9 @@ name". Next: CI build + the on-device load in *How to try it*.
 **2026-12-16:** the first device run of the device cache ended in a `SIGABRT`
 (10:30:25, iPhone18,2 / iPhone OS 27.0.1 (24A446)), not in a wrong token: after a
 GPU fault the app's decode-failure recovery called `llama_free`, whose
-expert-cache teardown waits on an upload event the reset can never signal and
-`GGML_ABORT`s (*Gaps* 2). The app now abandons that context instead of freeing
-it; the fork side is still unfixed, so the device cache needs an engine restart
-after a reset until that release ships.
+expert-cache teardown waited on an upload event the reset can never signal and
+`GGML_ABORT`ed. Fixed in fork release `b13140` (*Gaps* 2), which the app pins as
+its `LLAMA_TAG`, so a recreated context recovers this path in place again.
 
 ## Target
 
@@ -103,29 +102,19 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    the reader in the fork, then a device A/B of the toggle with prefetch on and
    off. If the fork lacks the needed fix/param, update the fork and publish a
    new xcframework release before bumping this app (`docs/STACK.md`).
-2. **The reader's teardown aborts after a GPU reset** (device finding,
-   2026-12-16 10:30:25, first device run of the device cache). `llama_free` →
-   `~moe_cache_reader` waits on the Metal upload event of each busy staging slot;
-   a reset discards the command buffer that would signal it, the 60 s wait fails
-   and `ggml_metal_device_event_synchronize` `GGML_ABORT`s. The app now abandons
-   that context instead of freeing it (`DecodeFailurePolicy`,
-   `docs/ENGINE.md` → *Decode failure*): no crash, but the bank + KV leak and the
-   engine needs a restart, so the device cache cannot recover in place.
-   **Fork fix (next):** two parts. (1) `llama_context::~llama_context` must drop
-   the cache while its backends are still alive (`moe_cache.reset()` in the
-   destructor body, next to the existing `synchronize()`): `moe_cache` is
-   declared before `sched`/`backends` in `llama-context.h`, so member destruction
-   frees the backends first — the reader's own comment ("the backends may already
-   be freed") is about that order today. (2) `~moe_cache_reader` then waits out
-   the uploads of a stage's busy slots with
-   `ggml_backend_synchronize(backend)` instead of
-   `ggml_backend_event_synchronize(s.event)` before freeing the events: Metal's
-   synchronize returns early in the error state instead of aborting, and it still
-   guarantees no upload reads a staging slot after its buffer is freed. Then
-   publish a release and pin `LLAMA_TAG` to it; flip `DecodeFailurePolicy` back
-   to `.rebuildContext` and delete the abandon path. Nothing of this has been
-   built or run on a device yet — the app half is only CI-green (run
-   49742683317: test + build jobs passed).
+2. **The reader's teardown aborted after a GPU reset — fixed in `b13140`.**
+   Device finding, 2026-12-16 10:30:25, first device run of the device cache:
+   `llama_free` → `~moe_cache_reader` waited on the Metal upload event of each
+   busy staging slot; a reset discards the command buffer that would signal it,
+   the 60 s wait failed and `ggml_metal_device_event_synchronize` `GGML_ABORT`ed
+   (SIGABRT in the app's decode-failure recovery). The fork now
+   (1) waits out a busy stage with `ggml_backend_synchronize(backend)`, which
+   returns early in the error state instead of aborting, and (2) destroys the
+   cache in `~llama_context` while the backends are still alive — `moe_cache` is
+   declared before `sched`/`backends`, so member destruction used to free them
+   first. `LLAMA_TAG` is pinned to `b13140`. **Still unverified on a device:**
+   the fix is only syntax-checked (g++, and the release build); a device run that
+   survives a GPU reset with the device cache on is the remaining step.
 3. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
 4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
@@ -207,8 +196,9 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
   the count read from `split.count` (`GGUFHeader`).
 - The CPU slot cache and the device cache never run at once: the device cache
   uses the slot budget and the CPU slots stay 0.
-- **Never `llama_free` a device-cache context after a failed decode.** Its
-  expert-cache teardown waits on a Metal upload event that a GPU reset never
-  signals and `GGML_ABORT`s; abandon the context instead
-  (`DecodeFailurePolicy`, `docs/ENGINE.md`).
+- **A device-cache context must be freed, and its reader waited out on the
+  backend.** `b13140` does both: the teardown synchronizes the backend (early
+  return in the error state) and `~llama_context` drops the cache before its
+  backends. Before that release the free aborted after a GPU reset — do not
+  lower `LLAMA_TAG` below it.
 - Add a row to `docs/PERFORMANCE.md` before quoting any device number.
