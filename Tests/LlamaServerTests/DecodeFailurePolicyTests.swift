@@ -22,6 +22,6 @@ final class DecodeFailurePolicyTests: XCTestCase {
 
     func testAnyDeviceCacheSizeAbandons() {
         XCTAssertEqual(DecodeFailurePolicy.recovery(deviceCacheBytes: 1), .abandonContext,
-                       "one byte of bank is enough for the reader and its staging ring to exist")
+                       "the rule is deliberately conservative: any non-zero moe_cache_size is treated as a context whose teardown can abort")
     }
 }

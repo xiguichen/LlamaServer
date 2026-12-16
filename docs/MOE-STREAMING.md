@@ -116,7 +116,8 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    instead of each slot's event before freeing the events, then publish a
    release and pin `LLAMA_TAG` to it; flip `DecodeFailurePolicy` back to
    `.rebuildContext` and delete the abandon path. Nothing of this has been built
-   or run on a device yet.
+   or run on a device yet — the app half is only CI-green (run 49742683317:
+   test + build jobs passed).
 3. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
 4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
