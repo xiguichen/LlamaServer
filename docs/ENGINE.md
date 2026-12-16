@@ -270,8 +270,9 @@ context is dropped **without** `llama_free`, `contextValid`/`contextAbandoned`
 make `generate()` fail fast and `unload()` skip the free, and the request fails
 with `.engineUnavailable` (not retryable) telling the client to restart. The
 bank and KV stay leaked for the process lifetime. Removing this guard requires a
-fork release whose reader teardown synchronizes the backend instead of the
-per-slot event — see `docs/MOE-STREAMING.md`.
+fork release that (1) drops the cache in `~llama_context` while its backends are
+still alive and (2) waits for the staging ring with `ggml_backend_synchronize`
+instead of the per-slot event — see `docs/MOE-STREAMING.md`.
 
 ### Unloading
 
