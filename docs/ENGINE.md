@@ -249,16 +249,25 @@ one retry only when the failure is `.decode` and nothing was delivered yet (a
 delivered token cannot be unsent). A prompt larger than the context throws
 `.contextTooFull` (400), never `.decode`.
 
-**GPU fault with the device MoE cache.** Fixed in fork release `b13140`: before
-it, `llama_free` → `~llama_moe_cache` → `~moe_cache_reader` waited on the Metal
-upload event of every busy staging slot. A GPU reset discards exactly the command
-buffers that would signal those events, so the 60 s wait ended in `GGML_ABORT`
-(device crash 2026-12-16 10:30:25, `ggml_metal_device_event_synchronize` under
-`moe_cache_reader::reset`). `b13140` waits on the backend instead
-(`ggml_backend_synchronize` returns early in the error state) and destroys the
-cache in `~llama_context` while the backends it waits on are still alive. The
-context recreate above therefore recovers a device-cache model like any other;
-`LLAMA_TAG` is pinned to that release for this reason — see
+**GPU fault with the device MoE cache.** Fixed across fork releases `b13140` and
+`b13141`. Two waits on the Metal upload event aborted after a GPU reset:
+
+- **Teardown (`b13140`):** `llama_free` -> `~llama_moe_cache` ->
+  `~moe_cache_reader` waited on every busy staging slot (device crash 2026-12-16
+  10:30:25, `ggml_metal_device_event_synchronize` under `moe_cache_reader::reset`).
+  `b13140` waits on the backend instead (`ggml_backend_synchronize` returns early
+  in the error state) and destroys the cache in `~llama_context` while the
+  backends it waits on are still alive.
+- **Slot reuse during decode (`b13141`):** `llama_decode` -> `sched_copy_experts`
+  -> `llama_moe_cache::flush_uploads` -> `moe_cache_reader::upload` ->
+  `take_slot` waited on the event of a staging slot being reused (device crash
+  2026-12-17 16:37:53, `llama.inference.serial` during streaming). `b13141` waits
+  on `ggml_backend_synchronize(backend)` there too, so `llama_decode` returns the
+  failure and `recoverFromDecodeFailure()` recreates the context instead of
+  aborting.
+
+The context recreate above therefore recovers a device-cache model like any
+other; `LLAMA_TAG` is pinned to `b13141` for this reason — see
 `docs/MOE-STREAMING.md`.
 
 ### Unloading

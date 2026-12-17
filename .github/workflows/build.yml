@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       llama_tag:
-        description: "Fork release tag with an xcframework.zip asset, or latest (default b13140: MoE cache teardown fix)"
+        description: "Fork release tag with an xcframework.zip asset, or latest (default b13141: MoE cache GPU-fault fix)"
         required: false
-        default: "b13140"
+        default: "b13141"
 
 permissions:
   contents: read
@@ -48,10 +48,10 @@ jobs:
     runs-on: xcode-27
     env:
       LLAMA_REPO: xiguichen/llama.cpp
-      # Pinned: b13140 fixes the MoE expert-cache teardown that aborted
-      # llama_free after a GPU reset (docs/MOE-STREAMING.md). Override on a
-      # manual run via the workflow input above.
-      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'b13140' }}
+      # Pinned: b13141 fixes both MoE expert-cache event waits (teardown and
+      # slot reuse) that aborted after a GPU reset (docs/MOE-STREAMING.md).
+      # Override on a manual run via the workflow input above.
+      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'b13141' }}
 
     steps:
       - name: Checkout
