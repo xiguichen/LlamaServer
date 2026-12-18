@@ -308,15 +308,16 @@ def build_content(target: int, header: str, chars_per_token: float) -> str:
 def render_table(rows: list[dict]) -> str:
     out = [
         "| target | prompt | reused | prefill s | prefill t/s | gen s | gen t/s "
-        "| path | draft-gpu | verify-gpu | gpu-wait | wall | finish |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| path | draft-gpu | verify-gpu | gpu-wait | decode | emit | other "
+        "| wall | finish |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         phases = r.get("phases") or {}
         out.append(
             "| {target} | {prompt} | {reused} | {prefill_s:.2f} | {prefill_tps:.1f} "
-            "| {gen_s:.2f} | {gen_tps:.1f} | {path} | {dg} | {vg} | {gw} | {wall} "
-            "| {finish} |".format(
+            "| {gen_s:.2f} | {gen_tps:.1f} | {path} | {dg} | {vg} | {gw} | "
+            "{dc} | {em} | {ot} | {wall} | {finish} |".format(
                 target=r.get("target", "?"),
                 prompt=r.get("prompt") or r.get("prompt_tokens") or "?",
                 reused=r.get("reused", "?"),
@@ -328,6 +329,9 @@ def render_table(rows: list[dict]) -> str:
                 dg=f"{phases['draft-gpu']:.1f}" if "draft-gpu" in phases else "",
                 vg=f"{phases['verify-gpu']:.1f}" if "verify-gpu" in phases else "",
                 gw=f"{phases['gpu-wait']:.1f}" if "gpu-wait" in phases else "",
+                dc=f"{phases['decode']:.1f}" if "decode" in phases else "",
+                em=f"{phases['emit']:.1f}" if "emit" in phases else "",
+                ot=f"{phases['other']:.1f}" if "other" in phases else "",
                 wall=f"{phases['wall']:.1f}" if "wall" in phases else "",
                 finish=r.get("engine_finish") or r.get("finish") or "?",
             )
@@ -368,6 +372,10 @@ def selftest() -> int:
 [2026-11-01 10:00:20.000] [INFO   ] plain stats: emitted=64; gpu-wait 40.00ms/step + sample 0.50ms/step + host 0.10ms/step = wall 40.60ms/step (64 steps)
 [2026-11-01 10:00:20.001] [INFO   ] generated 64 tokens (prefill=0.50s 128.00t/s (64 of 64, 0 reused), gen=5.00s 12.80t/s, 768t/min, finish=eog, cache now 128) preview='x'
 """
+    split = """
+[2026-12-18 11:31:55.941] [INFO   ] plain stats: emitted=128; gpu-wait 9.24ms/step + sample 0.44ms/step + host 171.32ms/step = wall 180.99ms/step (129 steps); decode 100.00ms/step + emit 40.00ms/step + other 31.32ms/step
+[2026-12-18 11:31:55.942] [INFO   ] generated 128 tokens (prefill=8.71s 67.71t/s (590 of 106478, 105888 reused), gen=23.35s 5.48t/s, 328t/min, finish=eog, cache now 106606) preview='x'
+"""
     checks = 0
 
     cfg = parse_engine(enabled, "")
@@ -399,6 +407,13 @@ def selftest() -> int:
     checks += 1
     plain = parse_case(off)
     assert plain and plain["path"] == "plain" and plain["generated"] == 64, plain
+    checks += 1
+
+    plain = parse_case(split)
+    assert plain and plain["path"] == "plain" and plain["emitted"] == 128, plain
+    assert plain["phases"]["host"] == 171.32, plain
+    assert plain["phases"]["decode"] == 100.0 and plain["phases"]["emit"] == 40.0, plain
+    assert plain["phases"]["other"] == 31.32 and plain["steps"] == 129, plain
     checks += 1
 
     server = (

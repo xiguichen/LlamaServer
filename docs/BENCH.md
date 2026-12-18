@@ -99,7 +99,11 @@ reload. To A/B it, run once with MTP on and once off, keep `--contexts` and
 - `path` is `mtp` or `plain`; the stats columns follow it:
   - MTP: `draft-gpu`, `verify-gpu`, `wall` are milliseconds per speculative
     **round**; `depth` is accepted tokens/round.
-  - plain: `gpu-wait`, `wall` are milliseconds per **step**.
+  - plain: `gpu-wait`, `wall` are milliseconds per **step**. Newer logs also
+    split `host` into `decode` (`llama_decode` call), `emit` (`consumeToken`/
+    stream output), and `other` (the rest of `host`); older logs leave those
+    three table columns blank, while the JSON `phases` map carries every phase
+    printed on the stats line.
 - `finish=length` is expected when the answer reaches `--max-tokens`; it does
   not invalidate the generation rate.
 
