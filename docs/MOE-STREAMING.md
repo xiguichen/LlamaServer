@@ -140,7 +140,9 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    keep-alives continue). The persisted prompt snapshot and mid-prefill
    checkpoints (`docs/ENGINE.md`) make a same-config reload or an interrupted
    prefill resume from its saved prefix; they do not make an uncached cold
-   prefill faster.
+   prefill faster. Next: device-verify a cancelled/restarted long prefill
+   restores its checkpoint on the first request, and measure checkpoint
+   save/disk cost at 16k–64k tokens.
 5. **Dense weights stay mapped.** `MMAP_RESIDENT` (3.1 GB private) is documented
    but not used: it must be charged against the budget and measured under
    device pressure first.
