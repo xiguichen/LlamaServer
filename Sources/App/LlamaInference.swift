@@ -1876,7 +1876,7 @@ final class LlamaInference: @unchecked Sendable {
             snapshotCount: snapshotTokens.count,
             promptCount: promptTokens.count) else {
             llama_memory_clear(memory, false)
-            FileLogger.shared.debug("KV snapshot unusable (lcp \(lcp)/\(snapshotTokens.count), prompt \(promptTokens.count)); full decode")
+            FileLogger.shared.info("KV snapshot unusable — \(ReuseSurvival.snapshotMissDescription(lcp: lcp, snapshotCount: snapshotTokens.count, promptCount: promptTokens.count)); full decode")
             return 0
         }
         // Start from a clean cache, then load the saved prompt state into seq 0.

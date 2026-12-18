@@ -209,6 +209,28 @@ final class ReuseSurvivalTests: XCTestCase {
         XCTAssertNil(ReuseSurvival.snapshotRestorablePrefix(lcp: 5, snapshotCount: 5, promptCount: 5))
     }
 
+    /// A client that adds a system-prompt section mid-session (pi's skills
+    /// section on session reload, 2026-12-18) changes the prefix after the
+    /// common part; the miss must be visible at INFO as a prefix change.
+    func testSnapshotMissDescriptionDistinguishesPrefixChange() {
+        let changed = ReuseSurvival.snapshotMissDescription(lcp: 4120,
+                                                           snapshotCount: 42524,
+                                                           promptCount: 43317)
+        XCTAssertTrue(changed.contains("prefix changed at token 4120"), changed)
+        XCTAssertTrue(changed.contains("snapshot 42524"), changed)
+        XCTAssertTrue(changed.contains("prompt 43317"), changed)
+
+        let notExtended = ReuseSurvival.snapshotMissDescription(lcp: 5,
+                                                               snapshotCount: 5,
+                                                               promptCount: 5)
+        XCTAssertTrue(notExtended.contains("does not extend the snapshot"), notExtended)
+
+        let missing = ReuseSurvival.snapshotMissDescription(lcp: 0,
+                                                           snapshotCount: 0,
+                                                           promptCount: 100)
+        XCTAssertTrue(missing.contains("no snapshot"), missing)
+    }
+
     private func commonPrefix(_ a: [Int32], _ b: [Int32]) -> Int {
         let n = min(a.count, b.count)
         var i = 0

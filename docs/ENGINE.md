@@ -64,6 +64,16 @@ detail in `AGENTS.md`.
   refreshed on a recreate turn and whenever the live cache could not be reused
   (a transformed replay, a cleared cache, or a cold start), so the fallback stays
   current for the clients that need it.
+- A snapshot miss is logged at INFO (`KV snapshot unusable — prompt prefix
+  changed at token X (snapshot Y, prompt Z); full decode`) so an unexpected cold
+  re-prefill is visible without debug logging (`ReuseSurvival.
+  snapshotMissDescription`). Device 2026-12-18 (`c57f70b`, #54→#55): a pi
+  session reload added a `<skills>` section to the system prompt, changing the
+  prefix before the conversation; the whole-state hybrid blob cannot trim to a
+  partial prefix, so #55 decoded all 43,317 tokens cold (prefill 418.22 s,
+  103.57 t/s, `0 reused`) and #56 reused normally afterwards. No server-side
+  reuse is possible when the client rewrites the prompt prefix; the engine-side
+  interrupt checkpoint/snapshot handling is not at fault.
 - The MTP path **publishes its resident target prefix** after a normal
   generation (`MtpKVPlan` + the live sequence-bounds guard), so the next turn
   reuses the live KV instead of restoring the snapshot. For a hybrid model with

@@ -112,6 +112,22 @@ enum ReuseSurvival {
         return snapshotCount
     }
 
+    /// Why a snapshot restore missed, for the INFO line logged when a turn
+    /// unexpectedly falls back to a full decode. A mid-session prompt edit
+    /// (e.g. pi adding a system-prompt section on session reload) shows up as
+    /// a small prefix-change position instead of a silent `0 reused`.
+    static func snapshotMissDescription(lcp: Int,
+                                        snapshotCount: Int,
+                                        promptCount: Int) -> String {
+        if snapshotCount <= 0 {
+            return "no snapshot to restore (prompt \(promptCount))"
+        }
+        if lcp < snapshotCount {
+            return "prompt prefix changed at token \(lcp) (snapshot \(snapshotCount), prompt \(promptCount))"
+        }
+        return "prompt does not extend the snapshot (snapshot \(snapshotCount), prompt \(promptCount))"
+    }
+
     static func liveHybridReuseLen(cachedTokens: [Int32],
                                    promptTokens: [Int32],
                                    seqPosMin: Int,

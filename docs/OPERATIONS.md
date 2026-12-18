@@ -26,6 +26,11 @@ newest build).
 - **Prompt/response payloads are opt-in**: they land in the payloads file only
   while "log prompt & response content" is enabled (which needs log level
   *Verbose*). Missing prompts are a toggle, not a bug.
+- **A sudden cold re-prefill** logs `KV snapshot unusable — prompt prefix
+  changed at token X …; full decode` at INFO. If that follows an interrupt or
+  session reload, the client changed the prompt prefix (e.g. pi adding a
+  system-prompt section on reload — `docs/ENGINE.md`); the model cannot reuse a
+  partial hybrid state, so the full decode is expected.
 
 Store fetched logs on the filesystem before analysing them (e.g.
 `.superpowers/logs/<date>-<topic>/`), so a conclusion can be re-checked.
