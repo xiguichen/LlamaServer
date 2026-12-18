@@ -299,7 +299,7 @@ final class LlamaInference: @unchecked Sendable {
         }
     }
 
-    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true) throws {
+    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, fullExpertBank: Bool = false) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
         self.promptSnapshotKey = EngineConfigSpec.cacheKey(
@@ -307,7 +307,8 @@ final class LlamaInference: @unchecked Sendable {
             kvCacheType: requestedKVCacheType.rawValue,
             yarnLongContext: requestedYarnLongContext, useMtp: useMtp,
             deviceExpertCache: deviceExpertCache,
-            expertPrefetch: useExpertPrefetch)
+            expertPrefetch: useExpertPrefetch,
+            fullExpertBank: fullExpertBank)
         // Backend init is idempotent across instances within a process. Timed
         // because on a cold app launch this one-time Metal device setup can
         // dominate startup (observed ~6.7s before the first model load).
@@ -735,6 +736,10 @@ final class LlamaInference: @unchecked Sendable {
                 kvBudgetBytes: plan.bindingKvBudgetBytes,
                 contextBytes: plan.contextSize * chargedBytesPerToken,
                 bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
+                maxSlots: ExpertStreamSpec.slotCap(
+                    deviceCache: deviceExpertCache,
+                    fullExpertBank: fullExpertBank,
+                    expertCount: expertCount),
                 prefetch: useExpertPrefetch)
             if cache.slots > 0 {
                 plan = KVCacheSpec.contextPlan(

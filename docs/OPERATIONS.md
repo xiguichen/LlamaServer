@@ -125,8 +125,8 @@ entitlement before measuring.
 ## Saved server state (Save State button)
 
 `port`, `contextSize`, `useMtp`, `useDeviceExpertCache`, `useExpertPrefetch`,
-`kvCacheType`, `longContextYarn`, the selected model, and whether the server is
-running are **not saved automatically**. Tap **Save State** in the Status section
+`useFullExpertBank`, `kvCacheType`, `longContextYarn`, the selected model, and
+whether the server is running are **not saved automatically**. Tap **Save State** in the Status section
 to write them to `UserDefaults` (`llamaserver.launchState.v1`). On the next
 launch that model and configuration are restored, and a server saved while
 running starts automatically; changing settings without tapping Save State

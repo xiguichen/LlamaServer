@@ -14,10 +14,55 @@ struct ServerLaunchState: Codable, Equatable {
     var useMtp: Bool
     var useDeviceExpertCache: Bool
     var useExpertPrefetch: Bool
+    var useFullExpertBank: Bool
     var kvCacheType: String
     var longContextYarn: Bool
     var selectedModelName: String?
     var wasRunning: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case port, contextSize, useMtp, useDeviceExpertCache, useExpertPrefetch
+        case useFullExpertBank
+        case kvCacheType, longContextYarn, selectedModelName, wasRunning
+    }
+
+    init(port: String,
+         contextSize: String,
+         useMtp: Bool,
+         useDeviceExpertCache: Bool,
+         useExpertPrefetch: Bool,
+         useFullExpertBank: Bool = false,
+         kvCacheType: String,
+         longContextYarn: Bool,
+         selectedModelName: String?,
+         wasRunning: Bool) {
+        self.port = port
+        self.contextSize = contextSize
+        self.useMtp = useMtp
+        self.useDeviceExpertCache = useDeviceExpertCache
+        self.useExpertPrefetch = useExpertPrefetch
+        self.useFullExpertBank = useFullExpertBank
+        self.kvCacheType = kvCacheType
+        self.longContextYarn = longContextYarn
+        self.selectedModelName = selectedModelName
+        self.wasRunning = wasRunning
+    }
+
+    /// Older saved states predate `useFullExpertBank`: decode it as off so an
+    /// existing Save State payload still restores instead of being discarded.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        port = try c.decode(String.self, forKey: .port)
+        contextSize = try c.decode(String.self, forKey: .contextSize)
+        useMtp = try c.decode(Bool.self, forKey: .useMtp)
+        useDeviceExpertCache = try c.decode(Bool.self, forKey: .useDeviceExpertCache)
+        useExpertPrefetch = try c.decode(Bool.self, forKey: .useExpertPrefetch)
+        useFullExpertBank = try c.decodeIfPresent(Bool.self, forKey: .useFullExpertBank) ?? false
+        kvCacheType = try c.decode(String.self, forKey: .kvCacheType)
+        longContextYarn = try c.decode(Bool.self, forKey: .longContextYarn)
+        selectedModelName = try c.decodeIfPresent(String.self, forKey: .selectedModelName)
+        wasRunning = try c.decode(Bool.self, forKey: .wasRunning)
+    }
 
     static let defaults = ServerLaunchState(
         port: "8443",
@@ -25,6 +70,7 @@ struct ServerLaunchState: Codable, Equatable {
         useMtp: false,
         useDeviceExpertCache: false,
         useExpertPrefetch: true,
+        useFullExpertBank: false,
         kvCacheType: "q8_0",
         longContextYarn: false,
         selectedModelName: nil,

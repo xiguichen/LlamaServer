@@ -20,6 +20,15 @@ enum ExpertStreamSpec {
     /// before the curve flattened; 16 is the safe fallback on tight budgets.
     static let maxSlots = 32
 
+    /// Slot ceiling per layer for the opt-in full-bank mode: one slot per
+    /// expert of the model (the remaining KV budget is split by the slot cost
+    /// inside `plan`). Only the device bank may exceed `maxSlots`; the CPU-slot
+    /// path keeps the measured 32-slot cap.
+    static func slotCap(deviceCache: Bool, fullExpertBank: Bool, expertCount: Int) -> Int {
+        guard deviceCache && fullExpertBank else { return maxSlots }
+        return max(maxSlots, expertCount)
+    }
+
     /// Kept free after the context and the cache for allocator/Metal churn.
     /// Charged only when the cache is actually enabled: a zero-slot model keeps
     /// the context plan's own headroom.

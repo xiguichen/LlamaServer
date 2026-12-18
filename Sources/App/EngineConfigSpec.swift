@@ -22,7 +22,12 @@ enum EngineConfigSpec {
                          yarnLongContext: Bool,
                          useMtp: Bool,
                          deviceExpertCache: Bool,
-                         expertPrefetch: Bool) -> String {
-        "\(modelPath)|\(contextSize)|\(kvCacheType)|\(yarnLongContext)|\(useMtp)|\(deviceExpertCache)|\(expertPrefetch)"
+                         expertPrefetch: Bool,
+                         fullExpertBank: Bool = false) -> String {
+        // The full-bank flag is appended only when enabled so the default key
+        // stays byte-identical to earlier builds and still finds their
+        // persisted KV prompt snapshot after an upgrade.
+        let key = "\(modelPath)|\(contextSize)|\(kvCacheType)|\(yarnLongContext)|\(useMtp)|\(deviceExpertCache)|\(expertPrefetch)"
+        return fullExpertBank ? key + "|fullExpertBank" : key
     }
 }

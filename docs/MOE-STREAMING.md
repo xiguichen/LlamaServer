@@ -60,9 +60,14 @@ experts, 8 active. Fork breakdown (HANDOFF):
    the expert cache are private. Non-streamed models keep the existing charge.
 6. **Expert cache** (`ExpertStreamSpec`): for `qwen4exp` only, slots are funded
    from KV the context plan did not need, capped at 32 (32 × 70.8 MB ≈ 2.27 GB),
-   plus a 256 MB safety margin held back in the plan. The context is granted
-   first and is never shrunk to buy cache. The same slots/prefetch are set on
-   every `recreateContext()`.
+   plus a 256 MB safety margin held back in the plan. The opt-in *Full expert
+   bank (MoE, device cache only)* toggle lifts that cap to the model's expert
+   count (256) on the device cache path, so the bank spends all leftover KV
+   budget instead of stopping at 32 slots (at 262,144 q4_0 with the 8.05 GB
+   budget: 50 slots ≈ 3.54 GB, ~8 MiB slack). Off is the default and keeps the
+   measured 32-slot cap; the CPU-slot path always keeps it. The context is
+   granted first and is never shrunk to buy cache. The same slots/prefetch are
+   set on every `recreateContext()`.
 7. **Micro-batch**: with slots on, `n_ubatch = 1`. The fork `GGML_ABORT`s when
    one layer sees more distinct experts in a micro-batch than the cache holds
    (8 active × N tokens > 32 at N = 5), so prompt prefill decodes one token per
@@ -81,10 +86,14 @@ experts, 8 active. Fork breakdown (HANDOFF):
    prediction costs a slot, not a stall. The reader's staging ring (32 × 2 MiB
    per device) lives inside the 256 MB safety margin, not in the slot budget.
    Whether the read-ahead helps on a phone is **unknown**: the reader has no
-   test and nothing has run on a device.
+   test and nothing has run on a device. *Full expert bank (MoE)* is part of
+   the engine cache key (appended only when on, so the default key still finds
+   snapshots saved by earlier builds) and reloads the engine when flipped.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested): leftover KV after
-context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
+context and safety, divided by the per-slot cost (40 layers × 1.77 MB);
+`ExpertStreamSpec.slotCap` gates the opt-in full-bank ceiling to the device
+cache path.
 
 ## Measured on the fork (Linux, not this device)
 
@@ -132,6 +141,9 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
    reset with the device cache on is the remaining step.
 3. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
+   The fork's slot curve was measured only up to 32 slots at 128K; the full
+   expert bank (50 slots at 262,144 q4_0 here) is untested on device — A/B it
+   against the default 32-slot cap before trusting it.
 4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
    avoids it; on the CPU path a long prompt may still take minutes. Device logs
    (2026-12-18, build `c57f70b`, device expert cache on) show ~100–114 t/s on
@@ -180,7 +192,10 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 3. For the Metal path, enable *Device expert cache (MoE)* before starting. The
    log should then show `expert cache: device … MB in a Metal bank), prefetch
    …` and `creating context (… device expert cache …)`, and **not** `expert
-   slots`. Leave it off to compare against the CPU-slot path. *Expert read-ahead
+   slots`. Leave it off to compare against the CPU-slot path. *Full expert
+   bank (MoE, device cache only)* lifts the 32-slot cap on that bank to spend
+   all leftover KV budget (log shows the larger device MB); leave it off for
+   the measured 32-slot baseline. *Expert read-ahead
    (MoE)* is the A/B: run the same prompt with it on and off at the same
    context — the fork logs its cache stats (hit rate, `read ahead = N`) about
    every 100 decode tokens and again at unload.

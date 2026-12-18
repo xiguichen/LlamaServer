@@ -28,6 +28,7 @@ final class ServerLaunchStateTests: XCTestCase {
             useMtp: true,
             useDeviceExpertCache: true,
             useExpertPrefetch: false,
+            useFullExpertBank: true,
             kvCacheType: "q4_0",
             longContextYarn: true,
             selectedModelName: "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
@@ -44,6 +45,7 @@ final class ServerLaunchStateTests: XCTestCase {
             useMtp: false,
             useDeviceExpertCache: true,
             useExpertPrefetch: true,
+            useFullExpertBank: true,
             kvCacheType: "q4_0",
             longContextYarn: true,
             selectedModelName: "model.gguf",
@@ -52,14 +54,34 @@ final class ServerLaunchStateTests: XCTestCase {
         let before = EngineConfigSpec.cacheKey(
             modelPath: modelPath, contextSize: Int(state.contextSize)!, kvCacheType: state.kvCacheType,
             yarnLongContext: state.longContextYarn, useMtp: state.useMtp,
-            deviceExpertCache: state.useDeviceExpertCache, expertPrefetch: state.useExpertPrefetch)
+            deviceExpertCache: state.useDeviceExpertCache, expertPrefetch: state.useExpertPrefetch,
+            fullExpertBank: state.useFullExpertBank)
         ServerLaunchStateStore.save(state, to: defaults)
         let restored = ServerLaunchStateStore.load(from: defaults)
         let after = EngineConfigSpec.cacheKey(
             modelPath: modelPath, contextSize: Int(restored.contextSize)!, kvCacheType: restored.kvCacheType,
             yarnLongContext: restored.longContextYarn, useMtp: restored.useMtp,
-            deviceExpertCache: restored.useDeviceExpertCache, expertPrefetch: restored.useExpertPrefetch)
+            deviceExpertCache: restored.useDeviceExpertCache, expertPrefetch: restored.useExpertPrefetch,
+            fullExpertBank: restored.useFullExpertBank)
         XCTAssertEqual(before, after,
                        "persisted snapshot lookup must use the same cache key after app restart")
+    }
+
+    func testLegacySavedStateWithoutFullBankDecodesAsOff() {
+        // State written before the Full expert bank toggle has no such key:
+        // it must still restore, with the new setting off.
+        let legacy = """
+        {"port":"8443","contextSize":"262144","useMtp":false,"useDeviceExpertCache":true,"useExpertPrefetch":true,"kvCacheType":"q4_0","longContextYarn":true,"selectedModelName":"model.gguf","wasRunning":true}
+        """
+        let defaults = makeDefaults()
+        defaults.set(Data(legacy.utf8), forKey: ServerLaunchStateStore.defaultsKey)
+        let restored = ServerLaunchStateStore.load(from: defaults)
+        XCTAssertEqual(restored.port, "8443")
+        XCTAssertEqual(restored.contextSize, "262144")
+        XCTAssertTrue(restored.useDeviceExpertCache)
+        XCTAssertTrue(restored.longContextYarn)
+        XCTAssertEqual(restored.selectedModelName, "model.gguf")
+        XCTAssertTrue(restored.wasRunning)
+        XCTAssertFalse(restored.useFullExpertBank)
     }
 }

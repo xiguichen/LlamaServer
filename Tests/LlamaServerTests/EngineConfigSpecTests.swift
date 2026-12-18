@@ -15,10 +15,13 @@ final class EngineConfigSpecTests: XCTestCase {
                      yarn: Bool = true,
                      deviceCache: Bool = false,
                      prefetch: Bool = true,
+                     fullBank: Bool = false,
                      path: String = "m.gguf") -> String {
         EngineConfigSpec.cacheKey(modelPath: path, contextSize: ctx,
                                   kvCacheType: kv, yarnLongContext: yarn, useMtp: mtp,
-                                  deviceExpertCache: deviceCache, expertPrefetch: prefetch)
+                                  deviceExpertCache: deviceCache,
+                                  expertPrefetch: prefetch,
+                                  fullExpertBank: fullBank)
     }
 
     func testTogglingMtpChangesCacheKey() {
@@ -41,6 +44,16 @@ final class EngineConfigSpecTests: XCTestCase {
                        "device expert cache must be part of the key, else the toggle is ignored on restart")
         XCTAssertFalse(base == key(false, prefetch: false),
                        "expert prefetch must be part of the key, else the A/B measures one setting twice")
+        XCTAssertFalse(base == key(false, fullBank: true),
+                       "full expert bank must be part of the key, else the toggle is ignored on restart")
+    }
+
+    func testDefaultKeyStaysStableForExistingSnapshots() {
+        // Full expert bank is appended only when on, so the default key keeps
+        // matching the KV prompt snapshot written by earlier builds.
+        XCTAssertEqual(key(false),
+                       "m.gguf|131072|q8_0|true|false|false|true",
+                       "default cache key format must stay compatible with earlier builds")
     }
 
     func testModelPathStaysKeyPrefix() {

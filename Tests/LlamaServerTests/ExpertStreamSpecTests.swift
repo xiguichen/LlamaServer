@@ -51,6 +51,37 @@ final class ExpertStreamSpecTests: XCTestCase {
         XCTAssertEqual(plan.slots, ExpertStreamSpec.maxSlots)
     }
 
+    func testFullBankOnlyLiftsTheCapOnTheDeviceCachePath() {
+        // Default off and the CPU-slot path keep the measured 32-slot cap.
+        XCTAssertEqual(ExpertStreamSpec.slotCap(deviceCache: false, fullExpertBank: true, expertCount: 256), 32)
+        XCTAssertEqual(ExpertStreamSpec.slotCap(deviceCache: true, fullExpertBank: false, expertCount: 256), 32)
+        // Opt-in full bank on the device cache: one slot per expert of the model.
+        XCTAssertEqual(ExpertStreamSpec.slotCap(deviceCache: true, fullExpertBank: true, expertCount: 256), 256)
+        // Never below the measured cap (missing/odd metadata stays safe).
+        XCTAssertEqual(ExpertStreamSpec.slotCap(deviceCache: true, fullExpertBank: true, expertCount: 0), 32)
+
+        // At 262,144 q4_0 on the 8.05 GB budget (KV budget after the 2600 MiB
+        // compute reserve) the 32-slot cap leaves ~1.2 GiB unused; the full bank
+        // spends it (50 slots) instead of stopping at 32.
+        let budget = 8_053_063_680
+        let bpt = 5_760
+        let context = 262_144 * bpt
+        let capped = ExpertStreamSpec.plan(kvBudgetBytes: budget - 2_600 * MiB,
+                                           contextBytes: context,
+                                           bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
+                                           maxSlots: ExpertStreamSpec.slotCap(deviceCache: true, fullExpertBank: false, expertCount: 256))
+        let full = ExpertStreamSpec.plan(kvBudgetBytes: budget - 2_600 * MiB,
+                                         contextBytes: context,
+                                         bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
+                                         maxSlots: ExpertStreamSpec.slotCap(deviceCache: true, fullExpertBank: true, expertCount: 256))
+        XCTAssertEqual(capped.slots, 32)
+        XCTAssertEqual(full.slots, 50)
+        XCTAssertEqual(full.cacheBytes, 50 * ExpertStreamSpec.qwen4BytesPerSlot)
+        // Leftover after context+safety is fully spent up to one slot of slack.
+        XCTAssertLessThan(full.reserveBytes - full.cacheBytes - ExpertStreamSpec.safetyBytes,
+                          ExpertStreamSpec.qwen4BytesPerSlot)
+    }
+
     func testZeroSlotCostDoesNotDivideByZero() {
         let plan = ExpertStreamSpec.plan(kvBudgetBytes: 8 * GiB,
                                          contextBytes: 1 * GiB,
