@@ -21,6 +21,7 @@ struct ContentView: View {
             .onAppear {
                 viewModel.refreshModels()
                 viewModel.reloadLogs()
+                viewModel.resumeSavedServerIfNeeded()
             }
             .fileImporter(isPresented: $showingImporter,
                           allowedContentTypes: allowedTypes,
@@ -162,7 +163,7 @@ struct ContentView: View {
     // MARK: - Status / control
 
     private var statusSection: some View {
-        Section("Status") {
+        Section {
             HStack {
                 Circle().fill(statusColor).frame(width: 10, height: 10)
                 Text(viewModel.status.label)
@@ -189,6 +190,21 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .tint(viewModel.isRunning ? .red : .green)
             .disabled(viewModel.isBusy || (viewModel.selectedModel == nil && !viewModel.isRunning))
+
+            Button { viewModel.saveState() } label: {
+                Label("Save State", systemImage: "square.and.arrow.down")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(viewModel.isBusy)
+            if let message = viewModel.savedStateMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        } header: {
+            Text("Status")
+        } footer: {
+            Text("Save State stores the selected model, server settings and whether the server is running. On next launch that state is restored, and a server saved as running starts automatically. The engine's KV prompt snapshot is saved automatically as requests are served, keyed by the same model and settings.")
         }
     }
 

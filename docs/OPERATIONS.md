@@ -122,12 +122,22 @@ so the context gets smaller and benchmark numbers from that install are **not**
 comparable to an entitled build. Re-sign with a tool that preserves the
 entitlement before measuring.
 
-## Engine settings are not persisted
+## Saved server state (Save State button)
 
-`contextSize`, `useMtp`, `kvCacheType`, `longContextYarn` are launch defaults in
-`ServerViewModel` (no `UserDefaults`/`@AppStorage`). **Every install and relaunch
-reverts them.** After an upload, re-select the intended configuration before
-drawing conclusions from a log — e.g. a build that shows
+`port`, `contextSize`, `useMtp`, `useDeviceExpertCache`, `useExpertPrefetch`,
+`kvCacheType`, `longContextYarn`, the selected model, and whether the server is
+running are **not saved automatically**. Tap **Save State** in the Status section
+to write them to `UserDefaults` (`llamaserver.launchState.v1`). On the next
+launch that model and configuration are restored, and a server saved while
+running starts automatically; changing settings without tapping Save State
+leaves the previously saved state untouched. A fresh install (or no saved
+state) uses the launch defaults (`262144`, `q8_0`, MTP off, etc.).
+
+The saved config keeps the `EngineConfigSpec.cacheKey` stable across relaunch so
+the hybrid KV snapshot under `Application Support/PromptSnapshots/` still
+matches; the snapshot itself is saved automatically while requests are served.
+After an upload, check the status footers / log engine block and tap Save State
+before drawing conclusions from a log — e.g. a build that shows
 `Context reduced to 160512 tokens by the device memory budget (requested 262144)`
 with `KV cache q8_0` was simply started on defaults.
 

@@ -182,6 +182,8 @@ targets:
         createIntermediateGroups: true
       - path: Sources/App/EngineConfigSpec.swift
         createIntermediateGroups: true
+      - path: Sources/App/ServerLaunchState.swift
+        createIntermediateGroups: true
       - path: Sources/App/DecodeRetry.swift
         createIntermediateGroups: true
       - path: Sources/App/NativeLogRing.swift

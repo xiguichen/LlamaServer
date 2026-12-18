@@ -17,10 +17,10 @@ and bypasses HTTP proxies because the device is on the LAN.
   with `--url`.
 - **No other client is generating.** Inference is serialized on one queue, so a
   second request contaminates the measurement.
-- The model is loaded with the intended settings. `contextSize`, `useMtp`,
-  `kvCacheType` and `longContextYarn` reset on every install/relaunch
-  (`OPERATIONS.md`); confirm the engine block the script prints before trusting
-  a comparison.
+- The model is loaded with the intended settings. Saved server state restores
+  only the last explicit **Save State** tap; otherwise `contextSize`, `useMtp`,
+  `kvCacheType` and `longContextYarn` start on launch defaults (`OPERATIONS.md`).
+  Confirm the engine block the script prints before trusting a comparison.
 
 ## Quick start
 

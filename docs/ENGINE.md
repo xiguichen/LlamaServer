@@ -37,7 +37,10 @@ detail in `AGENTS.md`.
   restart, or a context-invalid rebuild) restores the previous prefix instead
   of cold-prefilling it again. A model/settings change keys a different file
   (and `ServerViewModel` passes `preservePromptSnapshot: false` to `unload`),
-  deleting incompatible snapshots; saving prunes stale artifacts.
+  deleting incompatible snapshots; saving prunes stale artifacts. Across app
+  restarts, `ServerLaunchState` restores the model/settings only from the last
+  explicit **Save State** tap (and auto-starts if saved while running), keeping
+  `EngineConfigSpec.cacheKey` matched to the persisted snapshot.
 - Long hybrid/recurrent prefills checkpoint the stable prefix every 16,384
   decoded tokens, on pause, and on cancellation (`PromptSnapshotSpec.
   checkpointDue` + `savePrefillCheckpoint`), always before the primer boundary.

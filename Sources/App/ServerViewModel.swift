@@ -131,8 +131,22 @@ final class ServerViewModel: ObservableObject {
     /// owned; also passed into freshly loaded engines on a detached task.
     private var appIsActive = true
     private var lifecycleObservers: [NSObjectProtocol] = []
+    /// Feedback line shown under the Save State button after an explicit save.
+    @Published private(set) var savedStateMessage: String?
+    private var resumeServerOnAppear = false
 
     init() {
+        // Restore the state the user explicitly saved before, including the
+        // model name, so the first engine gets the same config cache key as
+        // the persisted KV prompt snapshot.
+        let launch = ServerLaunchStateStore.load()
+        port = launch.port
+        contextSize = launch.contextSize
+        useMtp = launch.useMtp
+        useDeviceExpertCache = launch.useDeviceExpertCache
+        useExpertPrefetch = launch.useExpertPrefetch
+        kvCacheType = launch.kvCacheType
+        longContextYarn = launch.longContextYarn
         // Forward the downloader's changes so views observing this VM refresh.
         downloader.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -159,6 +173,51 @@ final class ServerViewModel: ObservableObject {
             })
         }
         refreshModels()
+        if let name = launch.selectedModelName {
+            if let model = models.first(where: { $0.name == name }) {
+                selectedModel = model
+                if launch.wasRunning {
+                    resumeServerOnAppear = true
+                    FileLogger.shared.info("Saved server state restored (model \(model.name)); waiting to resume server")
+                } else {
+                    FileLogger.shared.info("Saved server settings restored (model \(model.name))")
+                }
+            } else {
+                FileLogger.shared.warn("Saved model '\(name)' is no longer in the library; saved state not restored")
+            }
+        }
+    }
+
+    /// Called once when the main view appears. Starts the server from a saved
+    /// state that recorded it as running when the user tapped Save State.
+    func resumeSavedServerIfNeeded() {
+        guard resumeServerOnAppear else { return }
+        resumeServerOnAppear = false
+        guard let model = selectedModel, !isRunning, !isBusy else { return }
+        log("Resuming saved server session with \(model.name)…")
+        start()
+    }
+
+    /// Explicit Save State button: persist the selected model, server settings,
+    /// and whether the server is currently running. Changes are not saved
+    /// automatically; relaunch restores only the last explicitly saved state.
+    func saveState() {
+        let wasRunning = isRunning
+        let state = ServerLaunchState(
+            port: port,
+            contextSize: contextSize,
+            useMtp: useMtp,
+            useDeviceExpertCache: useDeviceExpertCache,
+            useExpertPrefetch: useExpertPrefetch,
+            kvCacheType: kvCacheType,
+            longContextYarn: longContextYarn,
+            selectedModelName: selectedModel?.name,
+            wasRunning: wasRunning)
+        ServerLaunchStateStore.save(state)
+        savedStateMessage = wasRunning
+            ? "State saved — server will resume on next launch."
+            : "State saved — model and settings will restore on next launch."
+        log("Saved server state (model \(selectedModel?.name ?? "none"), server \(wasRunning ? "running" : "stopped"))")
     }
 
     private func setAppActive(_ active: Bool) {
