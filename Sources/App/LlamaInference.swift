@@ -111,6 +111,11 @@ final class LlamaInference: @unchecked Sendable {
     /// throughput on supported models.
     private let useMtp: Bool
 
+    /// Engine-configuration identity for the persisted prompt-state snapshot.
+    /// Matches `EngineConfigSpec.cacheKey` from the server's engine cache so a
+    /// same-config reload finds the snapshot and a settings change never does.
+    private let promptSnapshotKey: String
+
     /// How many MTP heads to use (n_outputs_max). Only meaningful when useMtp is
     /// true. 0 means "let llama.cpp pick" (defaults to the model's MTP head count).
     private let mtpHeads: Int
@@ -297,6 +302,12 @@ final class LlamaInference: @unchecked Sendable {
     init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
+        self.promptSnapshotKey = EngineConfigSpec.cacheKey(
+            modelPath: modelPath, contextSize: requestedContext,
+            kvCacheType: requestedKVCacheType.rawValue,
+            yarnLongContext: requestedYarnLongContext, useMtp: useMtp,
+            deviceExpertCache: deviceExpertCache,
+            expertPrefetch: useExpertPrefetch)
         // Backend init is idempotent across instances within a process. Timed
         // because on a cold app launch this one-time Metal device setup can
         // dominate startup (observed ~6.7s before the first model load).
@@ -977,6 +988,7 @@ final class LlamaInference: @unchecked Sendable {
         loadPhases.record("context", seconds: ctxCreateSeconds)
         if wantMtp { loadPhases.record("mtp draft", seconds: mtpSetupSeconds) }
         FileLogger.shared.info("load phases: \(loadPhases.summary())")
+        loadPersistedPromptSnapshotIfNeeded()
     }
 
     /// Applies the KV-cache element type and YaRN rope settings to a context
@@ -1376,11 +1388,12 @@ final class LlamaInference: @unchecked Sendable {
     /// cancellation was requested (already or while waiting) so callers abort
     /// exactly as they do on shutdown. The GPU is synchronized before blocking
     /// so no Metal command buffer is left in flight in the background.
-    private func waitWhilePausedOrCancelled() -> Bool {
+    private func waitWhilePausedOrCancelled(beforeWait: (() -> Void)? = nil) -> Bool {
         runGate.lock()
         if pausedForLifecycle && !cancellationRequested {
             runGate.unlock()
             synchronizeGPUContexts()
+            beforeWait?()
             runGate.lock()
             while pausedForLifecycle && !cancellationRequested {
                 runGate.wait()
@@ -1394,6 +1407,12 @@ final class LlamaInference: @unchecked Sendable {
     private func synchronizeGPUContexts() {
         if contextValid { llama_synchronize(context) }
         if let dft = mtpContext { llama_synchronize(dft) }
+    }
+
+    private var isPausedOrCancellationPending: Bool {
+        runGate.lock()
+        defer { runGate.unlock() }
+        return pausedForLifecycle || cancellationRequested
     }
 
     /// Whether `context` currently points at a live llama_context. Set false the
@@ -1413,7 +1432,7 @@ final class LlamaInference: @unchecked Sendable {
     ///
     /// The caller MUST ensure no generation is in flight on the inference queue
     /// before calling this (the HTTP server drains its queue in `stop()`).
-    func unload() {
+    func unload(preservePromptSnapshot: Bool = true) {
         guard !isUnloaded else { return }
         isUnloaded = true
         // Free the linked MTP draft context first: on shared-memory models it
@@ -1430,11 +1449,17 @@ final class LlamaInference: @unchecked Sendable {
         // would be a double-free.
         if contextValid { llama_free(context) }
         llama_model_free(model)
-        // Drop the on-disk prompt-state snapshot (if any) so tmp doesn't accrue
-        // stale multi-MB state files across model reloads. `hasSnapshot` can be
-        // false while a file still exists (a failed save/restore leaves a
-        // partial or unreadable blob), so remove by path, not by flag.
-        discardPromptSnapshot()
+        // Keep the persisted snapshot by default so a same-config reload (app
+        // restart or context-invalid rebuild) can restore the prompt prefix.
+        // Switching/deleting the model passes false to free its disk footprint.
+        if preservePromptSnapshot {
+            hasSnapshot = false
+            snapshotTokens = []
+            snapshotBlobPath = nil
+            snapshotMetadataLoaded = true
+        } else {
+            discardPromptSnapshot()
+        }
         // Release the (small) bookkeeping arrays too. `unload()` is terminal, so
         // nothing may keep a multi-hundred-thousand-token array alive while the
         // instance itself is still referenced by the caller.
@@ -1676,50 +1701,140 @@ final class LlamaInference: @unchecked Sendable {
     // prompt to a file and reload it on the next turn when the new prompt is a
     // strict extension of it. This trades a (large) re-decode for a disk write +
     // read, which is far cheaper for the multi-thousand-token agent prompts.
-    /// On-disk path for the serialized prompt sequence state. Unique per
-    /// instance so concurrent model loads never collide.
-    private lazy var snapshotPath: String = {
-        let name = "llama_seqstate_\(UInt(bitPattern: ObjectIdentifier(self).hashValue)).bin"
-        return (NSTemporaryDirectory() as NSString).appendingPathComponent(name)
+    /// Directory for persisted sequence-state snapshots, keyed by engine config
+    /// so a same-config reload can restore the previous prompt prefix, while a
+    /// settings/model change uses a different name. Shared across instances on
+    /// purpose (the old per-instance temp path vanished on reload).
+    private lazy var snapshotDirectory: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                            in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("PromptSnapshots", isDirectory: true)
+    }()
+    private lazy var snapshotIdentifier: String = {
+        PromptSnapshotSpec.identifier(for: promptSnapshotKey)
+    }()
+    private lazy var snapshotMetadataPath: String = {
+        snapshotDirectory.appendingPathComponent(
+            PromptSnapshotSpec.metadataFileName(identifier: snapshotIdentifier)).path
     }()
     /// The exact prompt token IDs captured in the snapshot file (the previous
     /// turn's prompt). Cheap to hold in RAM (4 bytes/token) and used to test
     /// whether the next prompt extends it.
     private var snapshotTokens: [llama_token] = []
-    /// Whether `snapshotPath` currently holds a valid, loadable snapshot.
+    /// Whether the current snapshot metadata + versioned blob pair is valid.
     private var hasSnapshot = false
+    /// Path to the versioned blob named by the metadata sidecar.
+    private var snapshotBlobPath: String?
+    /// True once persisted metadata has been consulted (or discarded), so a
+    /// missing snapshot is not re-read on every turn.
+    private var snapshotMetadataLoaded = false
+
+    /// Loads this engine config's valid persisted snapshot once. The metadata
+    /// carries the exact prompt token IDs and blob size, so a truncated blob or
+    /// metadata from another config is ignored before llama.cpp touches it.
+    private func loadPersistedPromptSnapshotIfNeeded() {
+        guard !snapshotMetadataLoaded else { return }
+        snapshotMetadataLoaded = true
+        let fm = FileManager.default
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: snapshotMetadataPath)),
+              let meta = PromptSnapshotSpec.decodeMetadata(data, expectedCacheKey: promptSnapshotKey) else {
+            return
+        }
+        let blobURL = snapshotDirectory.appendingPathComponent(meta.blobFileName)
+        guard let attrs = try? fm.attributesOfItem(atPath: blobURL.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value,
+              size == meta.blobBytes else {
+            FileLogger.shared.warn("KV persisted snapshot metadata does not match its blob; ignoring")
+            try? fm.removeItem(atPath: snapshotMetadataPath)
+            try? fm.removeItem(atPath: blobURL.path)
+            return
+        }
+        snapshotTokens = meta.tokens.map { llama_token($0) }
+        snapshotBlobPath = blobURL.path
+        hasSnapshot = true
+        FileLogger.shared.debug("KV persisted snapshot found (\(snapshotTokens.count) tokens, \(meta.blobBytes) bytes)")
+    }
 
     /// Deletes the on-disk prompt-state snapshot and forgets its tokens. Safe to
-    /// call when no file exists. Used by `unload()` and by the failure paths
-    /// that leave a partial/unreadable blob behind.
+    /// call when no file exists. Used when switching/deleting a model and by the
+    /// failure paths that leave a partial/unreadable blob behind.
     private func discardPromptSnapshot() {
+        let fm = FileManager.default
+        let oldBlob = snapshotBlobPath
         hasSnapshot = false
         snapshotTokens = []
-        guard FileManager.default.fileExists(atPath: snapshotPath) else { return }
-        do {
-            try FileManager.default.removeItem(atPath: snapshotPath)
-        } catch {
-            FileLogger.shared.warn("KV prompt-state snapshot cleanup failed: \(error.localizedDescription)")
+        snapshotBlobPath = nil
+        snapshotMetadataLoaded = true
+        var paths = [snapshotMetadataPath]
+        if let old = oldBlob, old != snapshotMetadataPath { paths.append(old) }
+        for path in paths where fm.fileExists(atPath: path) {
+            do {
+                try fm.removeItem(atPath: path)
+            } catch {
+                FileLogger.shared.warn("KV prompt-state snapshot cleanup failed: \(error.localizedDescription)")
+            }
         }
     }
 
     /// Serializes the current sequence-0 state (which must equal `promptTokens`)
-    /// to `snapshotPath` so a later turn can restore this prompt prefix without
-    /// re-decoding. Best-effort; a failure just disables reuse next turn.
+    /// to a versioned blob and atomically replaces the metadata sidecar. The
+    /// old metadata+blob pair stays valid until the new pair is complete, so a
+    /// failed/crashed save cannot pair new tokens with an old blob. Best-effort.
     private func savePromptSnapshot(_ promptTokens: [llama_token]) {
         let n = promptTokens.count
-        let written = promptTokens.withUnsafeBufferPointer { buf in
-            llama_state_seq_save_file(context, snapshotPath, 0, buf.baseAddress, n)
-        }
-        if written > 0 {
+        guard contextValid, n > 0 else { return }
+        let fm = FileManager.default
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let blobName = PromptSnapshotSpec.blobFileName(identifier: snapshotIdentifier, nonce: nonce)
+        let blobURL = snapshotDirectory.appendingPathComponent(blobName)
+        var blobCreated = false
+        do {
+            try fm.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
+            var dirURL = snapshotDirectory
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? dirURL.setResourceValues(values)
+            let written = promptTokens.withUnsafeBufferPointer { buf in
+                llama_state_seq_save_file(context, blobURL.path, 0, buf.baseAddress, n)
+            }
+            guard written > 0 else {
+                try? fm.removeItem(atPath: blobURL.path)
+                FileLogger.shared.warn("KV prompt-state snapshot save failed")
+                return
+            }
+            blobCreated = true
+            let attrs = try fm.attributesOfItem(atPath: blobURL.path)
+            let blobBytes = (attrs[.size] as? NSNumber)?.int64Value ?? Int64(written)
+            guard let metaData = PromptSnapshotSpec.encodeMetadata(
+                cacheKey: promptSnapshotKey, blobFileName: blobName,
+                blobBytes: blobBytes, tokens: promptTokens.map { Int32($0) }) else {
+                try? fm.removeItem(atPath: blobURL.path)
+                FileLogger.shared.warn("KV prompt-state snapshot metadata encode failed")
+                return
+            }
+            try metaData.write(to: URL(fileURLWithPath: snapshotMetadataPath), options: .atomic)
+            let oldBlob = snapshotBlobPath
             snapshotTokens = promptTokens
+            snapshotBlobPath = blobURL.path
             hasSnapshot = true
-            FileLogger.shared.debug("KV prompt-state snapshot saved (\(n) tokens, \(written) bytes)")
-        } else {
-            // The write may have left a partial file; remove it so a later
-            // restore can never read a truncated blob.
-            discardPromptSnapshot()
-            FileLogger.shared.warn("KV prompt-state snapshot save failed")
+            snapshotMetadataLoaded = true
+            if let old = oldBlob, old != blobURL.path {
+                try? fm.removeItem(atPath: old)
+            }
+            let keeping: Set<String> = [
+                PromptSnapshotSpec.metadataFileName(identifier: snapshotIdentifier),
+                blobName
+            ]
+            if let names = try? fm.contentsOfDirectory(atPath: snapshotDirectory.path) {
+                for name in PromptSnapshotSpec.staleArtifactNames(existing: names, keeping: keeping) {
+                    try? fm.removeItem(atPath: snapshotDirectory.appendingPathComponent(name).path)
+                }
+            }
+            FileLogger.shared.debug("KV prompt-state snapshot saved (\(n) tokens, \(blobBytes) bytes)")
+        } catch {
+            if blobCreated { try? fm.removeItem(atPath: blobURL.path) }
+            FileLogger.shared.warn("KV prompt-state snapshot save failed: \(error.localizedDescription)")
         }
     }
 
@@ -1738,7 +1853,8 @@ final class LlamaInference: @unchecked Sendable {
     /// llama-memory-recurrent.cpp find_slot, llama-graph.cpp build_rs).
     private func restorePromptSnapshot(for promptTokens: [llama_token],
                                        memory: OpaquePointer) -> Int {
-        guard hasSnapshot, !snapshotTokens.isEmpty else {
+        loadPersistedPromptSnapshotIfNeeded()
+        guard hasSnapshot, let blobPath = snapshotBlobPath, !snapshotTokens.isEmpty else {
             llama_memory_clear(memory, false)
             return 0
         }
@@ -1762,13 +1878,12 @@ final class LlamaInference: @unchecked Sendable {
         llama_memory_clear(memory, false)
         var loaded = [llama_token](repeating: 0, count: snapshotTokens.count)
         var nOut = 0
-        let nread = llama_state_seq_load_file(context, snapshotPath, 0,
+        let nread = llama_state_seq_load_file(context, blobPath, 0,
                                               &loaded, snapshotTokens.count, &nOut)
         guard nread > 0, nOut == snapshotTokens.count else {
             FileLogger.shared.warn("KV snapshot load failed (nread \(nread), nOut \(nOut)); full decode")
             llama_memory_clear(memory, false)
-            // The blob is unreadable; don't keep it around for the next turn (or
-            // in tmp after unload).
+            // The blob is unreadable; remove the pair so it is not retried.
             discardPromptSnapshot()
             return 0
         }
@@ -1878,6 +1993,7 @@ final class LlamaInference: @unchecked Sendable {
             FileLogger.shared.debug("generate: cancelled before tokenize (server stopping)")
             throw InferenceError.cancelled
         }
+        loadPersistedPromptSnapshotIfNeeded()
 
         let promptTokens = try tokenize(prompt, addBOS: true)
         guard !promptTokens.isEmpty else { throw InferenceError.tokenize }
@@ -2131,6 +2247,34 @@ final class LlamaInference: @unchecked Sendable {
         // whose decodeRange(reuseLen, stableLen) is empty.
         if draftHoldsPrompt && reuseLen > 0 { boundaryH[reuseLen] = draftPrefillH }
 
+        // Hybrid/recurrent snapshot boundary, computed before decoding so long
+        // prefills can checkpoint their stable prefix on cancellation/pause.
+        // Never covers the trailing assistant primer (see snapshotBoundary).
+        let saveSnapshotBoundary = !supportsPartialCacheReuse &&
+            ReuseSurvival.hybridSnapshotSaveNeeded(
+                recreateDue: recreateDueAfterGeneration,
+                liveCacheReused: didReuseLiveCache)
+        var stableSnapshotLen = 0
+        if saveSnapshotBoundary {
+            var stableLen = max(reuseLen,
+                                min(total, stablePrefixLength(prompt: prompt,
+                                                              promptTokens: promptTokens)))
+            stableLen = PromptBoundary.snapshotBoundary(stablePrefix: stableLen, total: total)
+            stableSnapshotLen = stableLen
+        }
+        var lastPrefillCheckpoint = reuseLen
+        let prefillCheckpointInterval = 16_384
+        func savePrefillCheckpoint(_ decoded: Int) {
+            guard !supportsPartialCacheReuse,
+                  stableSnapshotLen > reuseLen,
+                  decoded > lastPrefillCheckpoint,
+                  decoded < stableSnapshotLen else { return }
+            // Finish the just-decoded chunk's GPU work before serializing state.
+            synchronizeGPUContexts()
+            savePromptSnapshot(Array(promptTokens[0..<decoded]))
+            lastPrefillCheckpoint = decoded
+        }
+
         // Decodes the token range [lo, hi) in n_batch-sized chunks. Throws (after
         // recovery) on a decode failure. Generation always decodes through to
         // `total`, so this is split into two phases only to land a snapshot
@@ -2142,7 +2286,8 @@ final class LlamaInference: @unchecked Sendable {
                 // cannot be interrupted, but Stop must not wait for the whole
                 // prompt, and backgrounding should stop before the next chunk.
                 // Cache tracking is invalidated by the defer above.
-                if !waitWhilePausedOrCancelled() {
+                if !waitWhilePausedOrCancelled(beforeWait: { savePrefillCheckpoint(off) }) {
+                    savePrefillCheckpoint(off)
                     cancelledForShutdown = true
                     FileLogger.shared.debug("prompt decode cancelled at \(off)/\(hi) (server stopping)")
                     throw InferenceError.cancelled
@@ -2196,6 +2341,15 @@ final class LlamaInference: @unchecked Sendable {
                     }
                 }
                 off += count
+                // Long cold prefills (e.g. a 65k OpenCode prompt) can be
+                // interrupted by Stop or background termination. Checkpoint the
+                // stable prefix periodically so the work is restorable later.
+                if PromptSnapshotSpec.checkpointDue(decoded: off,
+                                                    lastCheckpoint: lastPrefillCheckpoint,
+                                                    interval: prefillCheckpointInterval) ||
+                    isPausedOrCancellationPending {
+                    savePrefillCheckpoint(off)
+                }
             }
             if mirrorPrompt && hi > lo { boundaryH[hi] = draftPrefillH }
         }
@@ -2214,21 +2368,16 @@ final class LlamaInference: @unchecked Sendable {
             // after this generation, or the live cache was not a prefix (so the
             // snapshot is the active reuse path). A normal live-cache turn skips
             // it; the previous blob stays on disk as the fallback.
-            let saveSnapshot = ReuseSurvival.hybridSnapshotSaveNeeded(
-                recreateDue: recreateDueAfterGeneration,
-                liveCacheReused: didReuseLiveCache)
-            if saveSnapshot {
-                var stableLen = max(reuseLen,
-                                    min(total, stablePrefixLength(prompt: prompt,
-                                                                  promptTokens: promptTokens)))
+            if saveSnapshotBoundary {
                 // A whole-prompt snapshot can never be restored: see
                 // `PromptBoundary.snapshotBoundary`. Holding the last token back
                 // costs one decode right here and keeps a multi-thousand-token
                 // prefix reusable next turn instead of a full 65 s re-prefill.
-                stableLen = PromptBoundary.snapshotBoundary(stablePrefix: stableLen, total: total)
-                try decodeRange(reuseLen, stableLen)
-                if stableLen > 0 { savePromptSnapshot(Array(promptTokens[0..<stableLen])) }
-                try decodeRange(stableLen, total)
+                try decodeRange(reuseLen, stableSnapshotLen)
+                if stableSnapshotLen > 0 {
+                    savePromptSnapshot(Array(promptTokens[0..<stableSnapshotLen]))
+                }
+                try decodeRange(stableSnapshotLen, total)
             } else {
                 // No snapshot to write at the boundary, so a split would only add
                 // another llama_decode (a full weight pass over the tail) for the

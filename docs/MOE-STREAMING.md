@@ -133,7 +133,14 @@ context and safety, divided by the per-slot cost (40 layers × 1.77 MB).
 3. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
 4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
-   avoids it; on the CPU path a long prompt may still take minutes.
+   avoids it; on the CPU path a long prompt may still take minutes. Device logs
+   (2026-12-18, build `c57f70b`, device expert cache on) show ~100–114 t/s on
+   cold prompt tokens, so a ~65k-token OpenCode prompt takes roughly 10 minutes
+   before the first token. That is prefill time, not a stuck request (SSE
+   keep-alives continue). The persisted prompt snapshot and mid-prefill
+   checkpoints (`docs/ENGINE.md`) make a same-config reload or an interrupted
+   prefill resume from its saved prefix; they do not make an uncached cold
+   prefill faster.
 5. **Dense weights stay mapped.** `MMAP_RESIDENT` (3.1 GB private) is documented
    but not used: it must be charged against the budget and measured under
    device pressure first.

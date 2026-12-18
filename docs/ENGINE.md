@@ -25,9 +25,26 @@ detail in `AGENTS.md`.
   `can_shift = false`, so `llama_memory_seq_rm` can never drop a suffix; instead
   `generate` restores the previous prompt's serialized sequence state
   (`restorePromptSnapshot` → `llama_state_seq_load_file`, saved by
-  `savePromptSnapshot` → `llama_state_seq_save_file` into `NSTemporaryDirectory()`)
-  and decodes only the suffix. This is real reuse:
+  `savePromptSnapshot` → `llama_state_seq_save_file`) and decodes only the
+  suffix. This is real reuse:
   `KV snapshot restored (48337 tokens, prompt 48450); decoding 113 new`.
+- The snapshot now lives under Application Support (`PromptSnapshots/`), keyed
+  by `EngineConfigSpec.cacheKey` through the deterministic FNV-1a identifier in
+  `PromptSnapshotSpec`. A metadata sidecar stores the exact token IDs, blob
+  file name, and blob size; blob names are versioned and metadata is written
+  atomically, so a crash mid-save never pairs old tokens with a new blob.
+  `LlamaInference` loads the metadata at init: a same-config reload (app
+  restart, or a context-invalid rebuild) restores the previous prefix instead
+  of cold-prefilling it again. A model/settings change keys a different file
+  (and `ServerViewModel` passes `preservePromptSnapshot: false` to `unload`),
+  deleting incompatible snapshots; saving prunes stale artifacts.
+- Long hybrid/recurrent prefills checkpoint the stable prefix every 16,384
+  decoded tokens, on pause, and on cancellation (`PromptSnapshotSpec.
+  checkpointDue` + `savePrefillCheckpoint`), always before the primer boundary.
+  A Stop or background termination during a multi-minute cold prefill therefore
+  leaves a restorable prefix for the next same-config request. The checkpoint
+  is a state serialization only; decoded tokens, cache contents, and results
+  are unchanged. Its device write cost is not measured yet.
 - The snapshot is not free (size and per-turn write cost are measured in
   `docs/PERFORMANCE.md`). It is taken at the *stable* prefix, before generation,
   so the next turn re-decodes the previous turn's generation.

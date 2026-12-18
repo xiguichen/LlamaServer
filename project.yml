@@ -170,6 +170,8 @@ targets:
         createIntermediateGroups: true
       - path: Sources/App/PromptBoundary.swift
         createIntermediateGroups: true
+      - path: Sources/App/PromptSnapshotSpec.swift
+        createIntermediateGroups: true
       - path: Sources/App/StopScanner.swift
         createIntermediateGroups: true
       - path: Sources/App/StartupTimer.swift

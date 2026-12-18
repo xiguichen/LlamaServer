@@ -313,6 +313,7 @@ final class ServerViewModel: ObservableObject {
                                                  yarnLongContext: yarnLongContext, useMtp: useMtp,
                                                  deviceExpertCache: deviceExpertCache,
                                                  expertPrefetch: expertPrefetch)
+        let reloadPreservesSnapshot = (loadedModelKey == modelKey)
 
         status = .loadingModel
         ipAddress = NetworkInfo.wifiIPv4Address()
@@ -379,6 +380,7 @@ final class ServerViewModel: ObservableObject {
         }
         // Immutable capture: the detached task must not share a mutable local.
         let engineToUnload = previousEngine
+        let preserveOldSnapshot = reloadPreservesSnapshot
 
         log("Starting… loading \(model.name) into memory")
 
@@ -387,7 +389,7 @@ final class ServerViewModel: ObservableObject {
             // Teardown stays here, off the main thread (see `previousEngine`).
             if let stale = engineToUnload {
                 let unloadStart = Date()
-                stale.unload()
+                stale.unload(preservePromptSnapshot: preserveOldSnapshot)
                 let unloadMs = Int(Date().timeIntervalSince(unloadStart) * 1000)
                 FileLogger.shared.info("previous engine unloaded off the main thread in \(unloadMs) ms")
             }
@@ -489,7 +491,7 @@ final class ServerViewModel: ObservableObject {
         // allocations are freed (and before the next model load).
         httpServer?.stop()
         httpServer = nil
-        inference?.unload()
+        inference?.unload(preservePromptSnapshot: false)
         inference = nil
         loadedModelKey = nil
     }
