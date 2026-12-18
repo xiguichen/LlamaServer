@@ -188,7 +188,9 @@ cache path.
    carry a full ~11 MB tokenizer block before the `split.*` keys.
 2. Start conservatively: a small context (32k) and MTP off, then raise the
    context once the first run stays alive. The plan clamps any context the
-   budget cannot back.
+   budget cannot back. Leave *Long context (YaRN)* off for Qwen4: it is native
+   1M (`qwen4exp.context_length = 1,048,576`), so 262,144 needs no scaling and
+   YaRN ×4 lowered coding quality in external Qwen4 tests (`docs/MEMORY.md`).
 3. For the Metal path, enable *Device expert cache (MoE)* before starting. The
    log should then show `expert cache: device … MB in a Metal bank), prefetch
    …` and `creating context (… device expert cache …)`, and **not** `expert

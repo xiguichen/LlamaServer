@@ -298,6 +298,15 @@ the freq scale differs from the model's trained one), so the derived factor land
 the adjusted window exactly on the built context. Still memory-clamped, and
 `hardMaxContext` (262,144) is the outer bound.
 
+**Qwen4-35B-A3B: leave YaRN off for 256K.** Qwen4 is natively long
+(`qwen4exp.context_length = 1,048,576`), so 262,144 is inside its trained
+window and loads with YaRN off (device log 2026-12-18 10:02: `Model loaded
+(context 262144)`). Turning the toggle on at 262,144 applies an ×8 static
+stretch (`yarn_orig_ctx = 32768`) to positions that need no scaling; an
+external Qwen4 test found YaRN ×4 lowered coding quality even on short/256K
+prompts (93.8 → 68.8 / 81.2, Strata issue #9264), so the toggle is only for
+models trained below the requested context (and is not Qwen3-specific).
+
 ## Metal pre-warm
 
 Gated on the context size (`KVCacheSpec.needsMetalPrewarm(contextSize:)`, >= 32k),

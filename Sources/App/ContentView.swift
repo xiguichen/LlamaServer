@@ -153,13 +153,13 @@ struct ContentView: View {
                 }
             }
             .disabled(viewModel.isRunning || viewModel.isBusy)
-            Toggle("Long context (YaRN ×4)", isOn: $viewModel.longContextYarn)
+            Toggle("Long context (YaRN)", isOn: $viewModel.longContextYarn)
                 .disabled(viewModel.isRunning || viewModel.isBusy)
                 .font(.caption)
         } header: {
             Text("Server")
         } footer: {
-            Text("Context is capped to fit this device's memory and the model's trained window. q8_0/q4_0 shrink the KV cache (far more tokens per byte — q4_0 ≈ 3.6x — for a tiny quality cost). \"Long context\" lifts the trained-window cap with the model's validated YaRN scaling (e.g. Qwen3: 32K→131K); leave it off otherwise. \"Device expert cache\" keeps a streamed MoE's experts in a Metal bank instead of CPU slots and reads ahead the next layer's predicted experts — experimental, measure it before trusting it. \"Full expert bank\" lifts that bank's 32-slot cap so it uses all leftover memory after the context (off = measured 32-slot cap; device cache only).")
+            Text("Context is capped to fit this device's memory and the model's trained window. q8_0/q4_0 shrink the KV cache (far more tokens per byte — q4_0 ≈ 3.6x — for a tiny quality cost). \"Long context\" lifts the trained-window cap with YaRN RoPE scaling (factor derived from the context: ×4 at 128K, ×8 at 256K); leave it off for models already trained at the target — e.g. Qwen4-35B-A3B is native 1M, so 256K needs no YaRN. \"Device expert cache\" keeps a streamed MoE's experts in a Metal bank instead of CPU slots and reads ahead the next layer's predicted experts — experimental, measure it before trusting it. \"Full expert bank\" lifts that bank's 32-slot cap so it uses all leftover memory after the context (off = measured 32-slot cap; device cache only).")
         }
     }
 
