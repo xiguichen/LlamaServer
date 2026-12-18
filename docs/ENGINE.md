@@ -55,6 +55,24 @@ detail in `AGENTS.md`.
   as before. Invariant, trim rule, draft-context consequences, and the required
   paired A/B are in [`docs/MTP-KV-REUSE.md`](MTP-KV-REUSE.md).
 
+## App lifecycle pause
+
+- `ServerViewModel` observes `willResignActive`/`didEnterBackground` and
+  `didBecomeActive`, and calls `LlamaInference.setPaused(_:)` on the resident
+  engine (plus the initial/current state when an engine is created). Multiple
+  notifications for one transition are idempotent.
+- The pause gate is an `NSCondition` separate from the serial inference queue,
+  so it can be set while a decode is in flight. It is checked between prompt
+  chunks, plain generation steps, and MTP rounds. A single `llama_decode` cannot
+  be interrupted, so pause begins at the next chunk/step boundary (up to one
+  1024-token prefill chunk on the streamed MoE). Results are unchanged: waiting
+  touches no cache or sampling state.
+- Before blocking, `synchronizeGPUContexts()` waits out the target and draft
+  GPU work so no Metal command buffer is left in flight in the background.
+- `requestCancellation()` broadcasts the same condition: a Stop while paused
+  wakes the prefill (throws `.cancelled`) or generation (`finish=stopped`)
+  immediately instead of waiting for foreground.
+
 ## MTP (Multi-Token Prediction)
 
 ### Output slots

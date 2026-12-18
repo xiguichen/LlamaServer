@@ -127,6 +127,10 @@ final class ServerViewModel: ObservableObject {
     /// reload race), so we avoid it entirely for the common restart case.
     private var loadedModelKey: String?
     private var cancellables = Set<AnyCancellable>()
+    /// App-lifecycle state for pausing inference while not active. MainActor
+    /// owned; also passed into freshly loaded engines on a detached task.
+    private var appIsActive = true
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     init() {
         // Forward the downloader's changes so views observing this VM refresh.
@@ -143,7 +147,24 @@ final class ServerViewModel: ObservableObject {
             // One Task per flushed batch (see FileLogger.scheduleMirrorFlush).
             Task { @MainActor in self?.logPanel.append(lines) }
         }
+        appIsActive = UIApplication.shared.applicationState == .active
+        let center = NotificationCenter.default
+        for (name, active) in [
+            (UIApplication.willResignActiveNotification, false),
+            (UIApplication.didEnterBackgroundNotification, false),
+            (UIApplication.didBecomeActiveNotification, true)
+        ] {
+            lifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.setAppActive(active) }
+            })
+        }
         refreshModels()
+    }
+
+    private func setAppActive(_ active: Bool) {
+        guard appIsActive != active else { return }
+        appIsActive = active
+        inference?.setPaused(!active)
     }
 
     /// URLs of the on-disk logs, for ShareLink / the Files app. One file per
@@ -283,6 +304,7 @@ final class ServerViewModel: ObservableObject {
         let useMtp = self.useMtp
         let deviceExpertCache = self.useDeviceExpertCache
         let expertPrefetch = self.useExpertPrefetch
+        let initiallyPaused = !appIsActive
         // Cache identity must include EVERY setting baked into the engine at
         // construction — omitting one (as `useMtp` was) makes that toggle
         // silently ignored on restart. See EngineConfigSpec.
@@ -320,6 +342,7 @@ final class ServerViewModel: ObservableObject {
                 // Do NOT return — fall through to the slow path.
             } else {
                 log("Restarting server (model already loaded)…")
+                engine.setPaused(!appIsActive)
                 let portValue2 = portValue
                 Task.detached(priority: .userInitiated) { [weak self] in
                     guard let self else { return }
@@ -371,6 +394,7 @@ final class ServerViewModel: ObservableObject {
             do {
                 let engineStart = Date()
                 let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch)
+                engine.setPaused(initiallyPaused)
                 let engineSeconds = Date().timeIntervalSince(engineStart)
                 let server = LlamaHTTPServer(inference: engine)
                 let serverStart = Date()
@@ -393,6 +417,7 @@ final class ServerViewModel: ObservableObject {
                 let effectiveCtx = engine.contextSize
                 await MainActor.run {
                     self.inference = engine
+                    engine.setPaused(!self.appIsActive)
                     self.httpServer = server
                     self.loadedModelKey = modelKey
                     self.status = .running

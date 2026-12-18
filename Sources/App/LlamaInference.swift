@@ -1328,16 +1328,73 @@ final class LlamaInference: @unchecked Sendable {
     /// never double-free (which would crash). Set by `unload()`.
     private var isUnloaded = false
 
-    /// Set by `LlamaHTTPServer` when it is shutting down. Checked between prompt
-    /// chunks and MTP rounds so a Stop is bounded by one chunk instead of the
-    /// rest of a cold prefill (a 24k-token prompt is ~78 s, docs/PERFORMANCE.md).
-    private let cancellationRequested = OSAllocatedUnfairLock(initialState: false)
+    /// Guards both the shutdown cancellation flag and the app-lifecycle pause
+    /// flag. One condition lets `requestCancellation()` wake a paused prefill or
+    /// generation so a Stop drain never waits for the app to return to active.
+    private let runGate = NSCondition()
+    private var cancellationRequested = false
+    private var pausedForLifecycle = false
 
     /// Ask an in-flight `generate` to abort at its next safe boundary.
-    func requestCancellation() { cancellationRequested.withLock { $0 = true } }
+    func requestCancellation() {
+        runGate.lock()
+        cancellationRequested = true
+        runGate.broadcast()
+        runGate.unlock()
+    }
+
     /// Clear a previous shutdown request before serving again.
-    func clearCancellation() { cancellationRequested.withLock { $0 = false } }
-    private var isCancellationRequested: Bool { cancellationRequested.withLock { $0 } }
+    func clearCancellation() {
+        runGate.lock()
+        cancellationRequested = false
+        runGate.unlock()
+    }
+
+    private var isCancellationRequested: Bool {
+        runGate.lock()
+        defer { runGate.unlock() }
+        return cancellationRequested
+    }
+
+    /// Pause or resume inference at the next safe boundary (between prompt
+    /// chunks, generation steps, or MTP rounds). Set from the main thread on
+    /// app lifecycle changes; this flag is independent of the serial inference
+    /// queue so it can be changed while a decode is in flight. Results do not
+    /// change: no cache or sampling state is modified while waiting.
+    func setPaused(_ paused: Bool) {
+        runGate.lock()
+        let changed = pausedForLifecycle != paused
+        pausedForLifecycle = paused
+        if changed { runGate.broadcast() }
+        runGate.unlock()
+        if changed {
+            FileLogger.shared.info(paused ? "inference paused (app not active)" : "inference resumed (app active)")
+        }
+    }
+
+    /// Block at a safe boundary while the app is not active. Returns false when
+    /// cancellation was requested (already or while waiting) so callers abort
+    /// exactly as they do on shutdown. The GPU is synchronized before blocking
+    /// so no Metal command buffer is left in flight in the background.
+    private func waitWhilePausedOrCancelled() -> Bool {
+        runGate.lock()
+        if pausedForLifecycle && !cancellationRequested {
+            runGate.unlock()
+            synchronizeGPUContexts()
+            runGate.lock()
+            while pausedForLifecycle && !cancellationRequested {
+                runGate.wait()
+            }
+        }
+        let cancelled = cancellationRequested
+        runGate.unlock()
+        return !cancelled
+    }
+
+    private func synchronizeGPUContexts() {
+        if contextValid { llama_synchronize(context) }
+        if let dft = mtpContext { llama_synchronize(dft) }
+    }
 
     /// Whether `context` currently points at a live llama_context. Set false the
     /// instant `recreateContext()` frees the old context, and back to true only
@@ -2081,11 +2138,11 @@ final class LlamaInference: @unchecked Sendable {
         func decodeRange(_ lo: Int, _ hi: Int) throws {
             var off = lo
             while off < hi {
-                // Shutdown check BETWEEN chunks: a single llama_decode cannot be
-                // interrupted, but the caller's queue drain must not wait for the
-                // whole prompt. Cache tracking is invalidated by the defer above,
-                // and the next turn trims any partially-decoded suffix.
-                if isCancellationRequested {
+                // Shutdown/pause check BETWEEN chunks: a single llama_decode
+                // cannot be interrupted, but Stop must not wait for the whole
+                // prompt, and backgrounding should stop before the next chunk.
+                // Cache tracking is invalidated by the defer above.
+                if !waitWhilePausedOrCancelled() {
                     cancelledForShutdown = true
                     FileLogger.shared.debug("prompt decode cancelled at \(off)/\(hi) (server stopping)")
                     throw InferenceError.cancelled
@@ -2469,7 +2526,7 @@ final class LlamaInference: @unchecked Sendable {
                 genTokens += 1
                 if consumeToken(idLast) {
                     while generated < limit {
-                        if isCancellationRequested { finishReason = "stopped"; break }
+                        if !waitWhilePausedOrCancelled() { finishReason = "stopped"; break }
                         if Int(nextPos) + mtpMaxDraft + 1 >= contextSize { finishReason = "context_full"; break }
                         genTokens += 1
                         let roundStart = CFAbsoluteTimeGetCurrent()
@@ -2820,7 +2877,7 @@ final class LlamaInference: @unchecked Sendable {
         } else {
         var plainStats = PlainStepStats()
         while generated < limit {
-            if isCancellationRequested { finishReason = "stopped"; break }
+            if !waitWhilePausedOrCancelled() { finishReason = "stopped"; break }
             let nCtxUsed = promptTokens.count + generated
             if nCtxUsed >= contextSize { finishReason = "context_full"; break }
 
