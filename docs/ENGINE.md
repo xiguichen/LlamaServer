@@ -219,8 +219,12 @@ plus per-phase ms per round (`MtpPhaseStats`):
 after it. Logs from before this split bill both GPU waits to `sample`.
 
 The plain path logs
-`plain stats: emitted=N; gpu-wait + sample + host = wall (N steps)`
+`plain stats: emitted=N; gpu-wait + sample + host = wall (N steps); decode + emit + other`
 (`PlainStepStats`), syncing the previous decode at the top of each step.
+`host` stays `wall − gpu-wait − sample`; the suffix splits it into the
+`llama_decode` call time (`decode`), `consumeToken`/stream emit (`emit`), and
+the remaining loop overhead (`other`), so the prefix before `;` stays
+parser-compatible.
 
 ## Generation loop
 

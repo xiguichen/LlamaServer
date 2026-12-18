@@ -3040,8 +3040,11 @@ final class LlamaInference: @unchecked Sendable {
             llama_synchronize(context)
             let stepGpuWait = CFAbsoluteTimeGetCurrent() - stepStart
             var stepSample: TimeInterval = 0
+            var stepDecodeTime: TimeInterval = 0
+            var stepEmitTime: TimeInterval = 0
             defer {
                 plainStats.record(gpuWait: stepGpuWait, sample: stepSample,
+                                  decode: stepDecodeTime, emit: stepEmitTime,
                                   wall: CFAbsoluteTimeGetCurrent() - stepStart)
             }
 
@@ -3096,9 +3099,11 @@ final class LlamaInference: @unchecked Sendable {
 
             if batchTokens.isEmpty { break }
 
+            let emitStart = CFAbsoluteTimeGetCurrent()
             for token in batchTokens {
                 if !consumeToken(token) { break }
             }
+            stepEmitTime = CFAbsoluteTimeGetCurrent() - emitStart
             if earlyStop { break }
             // At the token limit nothing reads the next decode's logits, so
             // skip it. As with a stop-string break, decodedGenerated stays
@@ -3108,6 +3113,7 @@ final class LlamaInference: @unchecked Sendable {
             // Decode all batch tokens in a single forward pass. Must set logits
             // explicitly (not via llama_batch_get_one) for MTP context type.
             var next = batchTokens
+            let decodeStart = CFAbsoluteTimeGetCurrent()
             let stepDecode = next.withUnsafeMutableBufferPointer { buf -> Int32 in
                 let count = buf.count
                 var logits = [Int8](repeating: 0, count: count)
@@ -3125,6 +3131,7 @@ final class LlamaInference: @unchecked Sendable {
                     return llama_decode(context, batch)
                 }
             }
+            stepDecodeTime = CFAbsoluteTimeGetCurrent() - decodeStart
             guard stepDecode == 0 else {
                 recoverFromDecodeFailure()
                 throw InferenceError.decode

@@ -531,4 +531,4 @@ record.
   - `prefill` t/s = **decoded** tokens (`X`) / seconds. Before 2026-10-18 this divided the full prompt length and printed impossible rates (e.g. `33116.58t/s`); any log captured before that build must be re-derived by hand.
   - `gen` = first sampled token → generation end, so it excludes the prompt tail.
 - `MTP stats: … ; draft <ms>/rd + verify <ms>/rd + sample <ms>/rd; draft-gpu … + verify-gpu … + emit … + host … = wall …` — per-round phase averages. Keep the part before `;` unchanged (parsers match it).
-- `plain stats: emitted=N; gpu-wait … + sample … + host … = wall …` — the non-MTP path.
+- `plain stats: emitted=N; gpu-wait … + sample … + host … = wall … (N steps); decode … + emit … + other …` — the non-MTP path. The prefix before `;` is unchanged from earlier builds; `decode` is `llama_decode` call time, `emit` is `consumeToken`/stream output, and `other` is the rest of `host`.
