@@ -99,9 +99,11 @@ experts, 8 active. Fork breakdown (HANDOFF):
    without blocking and flushes them before the next layer's plan, so a wrong
    prediction costs a slot, not a stall. The reader's staging ring (32 × 2 MiB
    per device) lives inside the 256 MB safety margin, not in the slot budget.
-   Whether the read-ahead helps on a phone is **unknown**: the reader has no
-   test and no device A/B of prefetch on/off yet (the 2026-12-19 runs had it on
-   for both builds). *Full expert bank (MoE)* is part of
+   Whether the read-ahead helps on a phone is not established: the reader has no
+   automated test, and same-day sequential ON/OFF runs on `b13142` showed no
+   clear effect (prefill medians 45.1/127.1 t/s ON vs 48.5/136.1 t/s OFF at
+   132,144/132,214 context; thermal sequence and the 70-token context mismatch
+   confound the comparison). *Full expert bank (MoE)* is part of
    the engine cache key (appended only when on, so the default key still finds
    snapshots saved by earlier builds) and reloads the engine when flipped.
 
@@ -127,11 +129,13 @@ cache path.
    queues the reads without blocking the copy callback (`moe_cache_prefetch`,
    default off; flushed before the next layer's plan); the app sets both params
    from the same plan. It is compile-checked on the CPU backend only: the reader
-   has no test, and the read-ahead's device benefit is **unknown** (no prefetch
-   on/off A/B yet). Next: a CPU-backend integration test of the reader in the
-   fork, then a device A/B of the toggle with prefetch on and off. If the fork
-   lacks the needed fix/param, update the fork and publish a new xcframework
-   release before bumping this app (`docs/STACK.md`).
+   has no automated test, and the read-ahead's device benefit is **not
+   established** (sequential prefetch ON/OFF runs showed no clear effect; an
+   interleaved paired A/B is still needed). Next: a CPU-backend integration test
+   of the reader in the fork, then an interleaved device A/B of the toggle with
+   prefetch on and off. If the fork lacks the needed fix/param, update the fork
+   and publish a new xcframework release before bumping this app
+   (`docs/STACK.md`).
    Large-batch prompt prefill (`n_tokens > 32`) is handled separately: `b13142`
    skips piecemeal cache-hit copies and streams contiguous expert runs, with one
    backend synchronize per staging wave. Measured on device 2026-12-19: 7,567
@@ -167,9 +171,10 @@ cache path.
    over 210–220), see `docs/PERFORMANCE.md`. A same-build full-bank-OFF run
    (2,160 MB, 132,214 context) gave prefill medians 46.1 t/s at 210–220 and
    137.7 t/s at 7,567–7,992 — prefill is unchanged by the bank, as expected
-   since large batches bypass it. Still unmeasured on device: the prefetch
-   on/off A/B, resident set, and contexts above 8k tokens (the baseline did not
-   complete 16k/32k).
+   since large batches bypass it. Prefetch OFF (4,051 MB bank, 132,214 context)
+   gave 48.5 and 136.1 t/s; the ON/OFF comparison is sequential, so a clean
+   interleaved prefetch pair remains open. Still unmeasured on device: resident
+   set and contexts above 8k tokens (the baseline did not complete 16k/32k).
 4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
    avoids it; on the CPU path a long prompt may still take minutes. Device logs
    (2026-12-18, build `c57f70b`, device expert cache on) show ~100–114 t/s on

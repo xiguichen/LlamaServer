@@ -448,6 +448,26 @@ interleaved, and generation drifts with thermals, so that difference is not a
 clean bank effect. OFF frees ~1.9 GB (`holding back 2416 MB` vs `4307 MB`,
 `kv slack 1937 MB` vs `46 MB`). No errors or GPU resets.
 
+#### Expert read-ahead ON vs OFF on `b13142` (same day)
+
+Same build `fe3a5c1`, full 4,051 MB bank ON, `--repeats 3`. ON is the 132,144
+context run above; OFF is 132,214 context (70 tokens more) at 13:54, after the
+bank-OFF run. All sequential, same client, app foreground.
+
+| case | read-ahead ON (132,144 ctx) | read-ahead OFF (132,214 ctx) |
+|---|---|---|
+| 210–220 tokens: prefill median | 45.1 t/s (4.82–6.12 s) | 48.5 t/s (4.52–5.15 s) |
+| 210–220 tokens: gen median | 11.1 t/s (9.18–12.49) | 10.1 t/s (8.36–10.37) |
+| 7,567–7,992 tokens: prefill median | 127.1 t/s (120.2–127.4; 59.54–66.49 s) | 136.1 t/s (132.3–136.4; 55.58–60.40 s) |
+| 7,567–7,992 tokens: gen median | 8.6 t/s (8.4–12.5) | 9.0 t/s (8.74–9.15) |
+
+Read-ahead ON vs OFF shows **no clear effect** on either prefill or generation
+in these runs; both keep the post-fix prefill regime (~132–138 t/s at 8k in the
+later runs, minimum 120 t/s). The comparison is not clean: the ON run was the
+first after the baseline tests and earlier in the thermal sequence, and the
+contexts differ by 70 tokens. All six requests were `finish=length`,
+`reused=0`, with no errors or GPU resets.
+
 ### KV cache and prefix reuse
 
 Reuse works, including across the periodic context recreate:
