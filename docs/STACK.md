@@ -91,7 +91,7 @@ the fastest way to re-derive the KV budget.
 
 | Framework | Link | Version we use | Wired in |
 |---|---|---|---|
-| **llama.cpp** | <https://github.com/xiguichen/llama.cpp> | `b13141` (pinned in `.github/workflows/build.yml`) | `scripts/fetch-llama-xcframework.sh` → `vendor/llama.xcframework` (gitignored), linked in `project.yml` |
+| **llama.cpp** | <https://github.com/xiguichen/llama.cpp> | `b13142` (pinned in `.github/workflows/build.yml`) | `scripts/fetch-llama-xcframework.sh` → `vendor/llama.xcframework` (gitignored), linked in `project.yml` |
 | **Telegraph** | <https://github.com/Building42/Telegraph> | SwiftPM `from: "0.30.0"` (no lockfile is committed) | `project.yml` → `packages:` |
 | **XcodeGen** | <https://github.com/yonaskolb/XcodeGen> | whatever `brew install xcodegen` resolves | `.github/workflows/build.yml` → `xcodegen generate` |
 
@@ -113,10 +113,11 @@ The whole engine runs in-process: `import llama`, no separate server binary.
   `llama-<tag>-xcframework.zip` + `.sha256` + `VERSION` assets, then point this
   app at it by setting `LLAMA_TAG=<tag>` (or letting `latest` advance). Do not
   hand-patch the vendored framework; the fork release is the source of truth.
-  The current pin is **`b13141`**, the release that stops both MoE
-  expert-cache event waits from aborting after a GPU reset: `b13140` fixed
-  the teardown, and `b13141` fixed reusing a staging slot during decode
-  (`docs/MOE-STREAMING.md`, *Gaps* 2). Do not lower it below `b13141`.
+  The current pin is **`b13142`**, which carries the two GPU-fault fixes
+  (`b13140` teardown, `b13141` staging-slot reuse) and makes large-batch MoE
+  uploads stream contiguous expert runs with one backend synchronize per
+  staging wave instead of copying cached experts piecemeal
+  (`docs/MOE-STREAMING.md`, *Gaps* 2). Do not lower it below `b13142`.
 - **Two upstream limits that shaped this codebase** (details in
   `docs/TOOL-CALLS.md` and `docs/MEMORY.md`):
   1. `llama_chat_apply_template` takes **no `tools` parameter**, and the

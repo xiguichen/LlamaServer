@@ -319,8 +319,8 @@ delivered token cannot be unsent). A prompt larger than the context throws
   aborting.
 
 The context recreate above therefore recovers a device-cache model like any
-other; `LLAMA_TAG` is pinned to `b13141` for this reason — see
-`docs/MOE-STREAMING.md`.
+other; `LLAMA_TAG` is pinned to `b13142`, which carries both fixes (and the
+large-batch MoE streaming change) — see `docs/MOE-STREAMING.md`.
 
 ### Unloading
 

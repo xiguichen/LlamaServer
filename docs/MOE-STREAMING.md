@@ -22,7 +22,16 @@ the decode path: `llama_decode` -> `llama_moe_cache::flush_uploads` ->
 `moe_cache_reader::upload` -> `take_slot` waited on the Metal upload event of a
 staging slot being reused, then `GGML_ABORT`ed (16:37:53, iPhone18,2 / iPhone OS
 27.0.1 (24A446), `llama.inference.serial` during streaming). Fixed in fork
-release `b13141` (*Gaps* 2), which the app pins as its `LLAMA_TAG`.
+release `b13141` (*Gaps* 2); the app now pins `b13142`, which carries both.
+
+**2026-12-19:** large batches (`n_tokens > 32`) bypass the slot maps but still copied
+the experts that happened to be in the warm bank, splitting each expert tensor into
+scattered single-expert reads and synchronizing the backend for every reused staging
+slot. Fork release `b13142` skips those cache copies for large batches, uploads each
+contiguous run of used experts as one direct-I/O range, fills the staging ring in waves
+with one backend synchronize per wave, and drops the now-unused per-slot Metal events.
+The app pins `b13142`. **Device benchmark pending:** the speedup is not measured on a
+device yet, and the reader still has no automated test.
 
 ## Target
 
@@ -117,6 +126,9 @@ cache path.
    the reader in the fork, then a device A/B of the toggle with prefetch on and
    off. If the fork lacks the needed fix/param, update the fork and publish a
    new xcframework release before bumping this app (`docs/STACK.md`).
+   Large-batch prompt prefill (`n_tokens > 32`) is handled separately: `b13142`
+   skips piecemeal cache-hit copies and streams contiguous expert runs, with one
+   backend synchronize per staging wave. Its device throughput is **unmeasured**.
 2. **The reader's event waits aborted after a GPU reset — fixed in `b13140` and
    `b13141`.**
    - Teardown (device finding, 2026-12-16 10:30:25, first device run of the
@@ -136,9 +148,10 @@ cache path.
      `GGML_ABORT`ed on the `llama.inference.serial` queue. `b13141` waits on
      `ggml_backend_synchronize(backend)` there too, so `llama_decode` returns
      the decode failure and the app recreates the context instead of aborting.
-   `LLAMA_TAG` is pinned to `b13141`. **Still unverified on a device:** the
-   slot-reuse fix is built by the fork release; a device run that survives a GPU
-   reset with the device cache on is the remaining step.
+   `LLAMA_TAG` is pinned to `b13142`, which carries both fixes. **Still
+   unverified on a device:** the slot-reuse fix is built by the fork release; a
+   device run that survives a GPU reset with the device cache on is the remaining
+   step.
 3. **No device measurement.** Load, resident set, prefill rate and decode rate
    for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
    The fork's slot curve was measured only up to 32 slots at 128K; the full
@@ -242,5 +255,6 @@ cache path.
   synchronize the backend (early return in the error state), and
   `~llama_context` drops the cache before its backends. `b13140` fixed only
   teardown; reusing a staging slot during decode still aborted after a GPU
-  reset. Do not lower `LLAMA_TAG` below `b13141`.
+  reset. `b13142` also streams large-batch expert runs in waves with one
+  synchronize per wave. Do not lower `LLAMA_TAG` below `b13142`.
 - Add a row to `docs/PERFORMANCE.md` before quoting any device number.
