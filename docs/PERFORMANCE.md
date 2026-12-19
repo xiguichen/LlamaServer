@@ -427,6 +427,27 @@ uploads each contiguous run of used experts as one direct-I/O range, with one
 backend synchronize per staging wave. The full bank is untouched during prefill
 and remains available for single-token decode.
 
+#### Full expert bank ON vs OFF on `b13142` (same day)
+
+Same build `fe3a5c1`, `--repeats 3`, Device expert cache ON, prefetch ON, q4_0 KV:
+ON uses the 4,051 MB bank at 132,144 context; OFF is the default 32-slot cap,
+2,160 MB bank at 132,214 context (requested context differs by 70 tokens,
+unintended but negligible; OFF ran ~10 minutes after ON).
+
+| case | bank ON (4,051 MB, 132,144 ctx) | bank OFF (2,160 MB, 132,214 ctx) |
+|---|---|---|
+| 210–220 tokens: prefill median | 45.1 t/s (4.82–6.12 s) | 46.1 t/s (4.71–5.12 s) |
+| 210–220 tokens: gen median | 11.1 t/s (9.18–12.49) | 7.6 t/s (6.96–7.86) |
+| 7,567–7,992 tokens: prefill median | 127.1 t/s (120.2–127.4; 59.54–66.49 s) | **137.7 t/s** (135.8–138.3; 54.70–58.85 s) |
+| 7,567–7,992 tokens: gen median | 8.6 t/s (8.4–12.5) | 8.5 t/s (7.57–8.87) |
+
+Prefill did not need the full bank: OFF stayed as fast or ~8% faster at 8k,
+consistent with large-batch prefill bypassing the bank entirely. Generation at short
+context was lower OFF, but the runs were sequential (ON first, OFF later), not
+interleaved, and generation drifts with thermals, so that difference is not a
+clean bank effect. OFF frees ~1.9 GB (`holding back 2416 MB` vs `4307 MB`,
+`kv slack 1937 MB` vs `46 MB`). No errors or GPU resets.
+
 ### KV cache and prefix reuse
 
 Reuse works, including across the periodic context recreate:

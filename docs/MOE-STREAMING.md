@@ -164,10 +164,12 @@ cache path.
    prefill with the full expert bank on (4,051 MB at 132,144 context q4_0):
    7,567 prompt tokens in 59.67 s (126.8 t/s; median 127.1 t/s over three
    prompts of 7,567–7,992) and 210 tokens in 7.54 s (27.9 t/s; median 45.1 t/s
-   over 210–220), see `docs/PERFORMANCE.md`. Still unmeasured on device: the
-   full-bank-off 32-slot default against `b13142`, the prefetch on/off A/B,
-   resident set, and contexts above 8k tokens (the baseline did not complete
-   16k/32k).
+   over 210–220), see `docs/PERFORMANCE.md`. A same-build full-bank-OFF run
+   (2,160 MB, 132,214 context) gave prefill medians 46.1 t/s at 210–220 and
+   137.7 t/s at 7,567–7,992 — prefill is unchanged by the bank, as expected
+   since large batches bypass it. Still unmeasured on device: the prefetch
+   on/off A/B, resident set, and contexts above 8k tokens (the baseline did not
+   complete 16k/32k).
 4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
    avoids it; on the CPU path a long prompt may still take minutes. Device logs
    (2026-12-18, build `c57f70b`, device expert cache on) show ~100–114 t/s on
