@@ -9,7 +9,7 @@ on:
       llama_tag:
         description: "Fork release tag with an xcframework.zip asset, or latest (default b13142: MoE cache stream + GPU-fault fixes)"
         required: false
-        default: "b13142"
+        default: "b13143"
 
 permissions:
   contents: read
@@ -48,11 +48,12 @@ jobs:
     runs-on: xcode-27
     env:
       LLAMA_REPO: xiguichen/llama.cpp
-      # Pinned: b13142 streams large-batch MoE experts contiguously with one
-      # staging sync per wave, and carries the b13140/b13141 GPU-fault waits
+      # Pinned: b13143 overlaps MoE staging reads with the previous wave's
+      # uploads (one backend sync per pair of waves) on top of b13142's
+      # large-batch MoE stream and the b13140/b13141 GPU-fault waits
       # (docs/MOE-STREAMING.md).
       # Override on a manual run via the workflow input above.
-      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'b13142' }}
+      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'b13143' }}
 
     steps:
       - name: Checkout

@@ -31,7 +31,9 @@ scattered single-expert reads and synchronizing the backend for every reused sta
 slot. Fork release `b13142` skips those cache copies for large batches, uploads each
 contiguous run of used experts as one direct-I/O range, fills the staging ring in waves
 with one backend synchronize per wave, and drops the now-unused per-slot Metal events.
-The app pins `b13142`. **Measured on device** (`llamaserver-fe3a5c1`, 132,144
+Fork release `b13143` (`5c214f421`) fills the ring in half-ring waves so the next wave's
+reads overlap the previous wave's uploads, with one backend synchronize per pair of
+waves; the app pins `b13143`. **Measured on device** (`llamaserver-fe3a5c1`, 132,144
 context, q4_0 KV, full 4,051 MB bank, prefetch on): a 7,567-token prompt went
 from 822.87 s (9.20 t/s) on `07735a5`/`b13141` to **59.67 s (126.8 t/s)**, and a
 210-token prompt from 69.67 s (3.01 t/s) to **7.54 s (27.9 t/s)**; three-repeat
@@ -116,11 +118,8 @@ experts, 8 active. Fork breakdown (HANDOFF):
    if 2,048 cannot back the desired context. It only applies when the device
    cache is on — with CPU slots `n_ubatch` stays 1. It is in the engine cache
    key (`|largePrefillBatch` only when on, so the default key is unchanged).
-   **Not yet measured on device**; the fork's new `b13143` (`5c214f421`) fills
-   the direct-I/O staging ring in half-ring waves so the next wave's reads
-   overlap the previous wave's uploads (one backend synchronize per pair of
-   waves). Next: publish the `b13143` xcframework, pin it, and A/B the toggle
-   at 7,567-token prompts on the same context.
+   **Not yet measured on device**; fork release `b13143` is published and
+   pinned. Next: A/B the toggle at 7,567-token prompts on the same context.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested): leftover KV after
 context and safety, divided by the per-slot cost (40 layers × 1.77 MB);
@@ -175,7 +174,8 @@ cache path.
      `GGML_ABORT`ed on the `llama.inference.serial` queue. `b13141` waits on
      `ggml_backend_synchronize(backend)` there too, so `llama_decode` returns
      the decode failure and the app recreates the context instead of aborting.
-   `LLAMA_TAG` is pinned to `b13142`, which carries both fixes. **Still
+   `LLAMA_TAG` is pinned to `b13143`, which carries both fixes plus the MoE
+   streaming and half-ring upload changes. **Still
    unverified on a device:** the slot-reuse fix is built by the fork release; a
    device run that survives a GPU reset with the device cache on is the remaining
    step.
@@ -291,5 +291,6 @@ cache path.
   `~llama_context` drops the cache before its backends. `b13140` fixed only
   teardown; reusing a staging slot during decode still aborted after a GPU
   reset. `b13142` also streams large-batch expert runs in waves with one
-  synchronize per wave. Do not lower `LLAMA_TAG` below `b13142`.
+  synchronize per wave, and `b13143` overlaps the reads of one half-ring wave
+  with the previous wave's uploads. Do not lower `LLAMA_TAG` below `b13143`.
 - Add a row to `docs/PERFORMANCE.md` before quoting any device number.
