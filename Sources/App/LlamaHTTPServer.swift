@@ -223,10 +223,13 @@ final class LlamaHTTPServer {
         let server = self.server
         self.server = nil
         let queue = inferenceQueue
+        let inference = self.inference
         DispatchQueue.global(qos: .userInitiated).async {
             // Bounded by LlamaInference's cancellation checks: one prompt chunk
             // or one generation round, never the whole request.
-            queue.sync { }
+            queue.sync {
+                inference.persistPromptSnapshotIfNeeded()
+            }
             DispatchQueue.main.async {
                 // Telegraph's listener is main-thread affine (see restartListener).
                 server?.stop(immediately: true)
@@ -235,12 +238,24 @@ final class LlamaHTTPServer {
         }
     }
 
+    /// Persist a dense model's current prefix for a later app launch without
+    /// blocking the UI or a lifecycle callback. Serialized with inference on
+    /// the same queue (never touches the llama context off it).
+    func persistPromptSnapshot() {
+        let inference = self.inference
+        inferenceQueue.async {
+            inference.persistPromptSnapshotIfNeeded()
+        }
+    }
+
     /// Blocking teardown for callers that must not free the engine until the
     /// inference queue is idle (model unload). Bounded by the same cancellation
     /// checks, so it waits for at most one chunk/round.
     func stop() {
         prepareStop()
-        inferenceQueue.sync { }
+        inferenceQueue.sync {
+            self.inference.persistPromptSnapshotIfNeeded()
+        }
         server?.stop(immediately: true)
         server = nil
     }

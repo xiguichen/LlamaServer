@@ -138,9 +138,16 @@ running starts automatically; changing settings without tapping Save State
 leaves the previously saved state untouched. A fresh install (or no saved
 state) uses the launch defaults (`262144`, `q8_0`, MTP off, etc.).
 
-The saved config keeps the `EngineConfigSpec.cacheKey` stable across relaunch so
-the hybrid KV snapshot under `Application Support/PromptSnapshots/` still
-matches; the snapshot itself is saved automatically while requests are served.
+The saved config keeps `EngineConfigSpec.promptSnapshotKey` stable across
+relaunch so the KV snapshot under `Application Support/PromptSnapshots/` still
+matches. The snapshot itself is saved automatically while requests are served;
+Save State additionally flushes a dense model's live prefix. A same-prompt new
+session only reuses the snapshot when the system prompt, user prompt, skills
+section and tool schema block still render the same leading tokens; a changed
+system/skills prefix or a conversation-length snapshot cannot be partially
+trimmed on the hybrid model (watch for
+`KV snapshot unusable — prompt prefix changed at token X` or
+`KV snapshot unusable — no snapshot to restore` at INFO).
 After an upload, check the status footers / log engine block and tap Save State
 before drawing conclusions from a log — e.g. a build that shows
 `Context reduced to 160512 tokens by the device memory budget (requested 262144)`

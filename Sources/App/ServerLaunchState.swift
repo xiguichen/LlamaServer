@@ -3,7 +3,8 @@ import Foundation
 /// Server settings + selected model captured by the explicit Save State button
 /// and restored across app launches.
 ///
-/// The KV prompt snapshot on disk is keyed by `EngineConfigSpec.cacheKey`.
+/// The KV prompt snapshot on disk is keyed by `EngineConfigSpec.promptSnapshotKey`
+/// (model file name + settings, independent of the iOS data-container path).
 /// Restoring the saved model and settings keeps that cache key stable after a
 /// restart so a snapshot saved before the restart still matches the next
 /// request. Nothing is written automatically; only tapping Save State updates

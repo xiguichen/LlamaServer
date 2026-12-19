@@ -112,9 +112,14 @@ final class LlamaInference: @unchecked Sendable {
     private let useMtp: Bool
 
     /// Engine-configuration identity for the persisted prompt-state snapshot.
-    /// Matches `EngineConfigSpec.cacheKey` from the server's engine cache so a
-    /// same-config reload finds the snapshot and a settings change never does.
+    /// Uses `EngineConfigSpec.promptSnapshotKey` (model file name, not the
+    /// sandbox-absolute path) so a same-config reload on a relaunch finds the
+    /// snapshot even if iOS moved the app data container.
     private let promptSnapshotKey: String
+    /// Previous builds keyed snapshots by the absolute model path. Kept only
+    /// to migrate an existing snapshot once after an upgrade; new saves always
+    /// use `promptSnapshotKey`.
+    private let legacyPromptSnapshotKey: String
 
     /// How many MTP heads to use (n_outputs_max). Only meaningful when useMtp is
     /// true. 0 means "let llama.cpp pick" (defaults to the model's MTP head count).
@@ -302,8 +307,18 @@ final class LlamaInference: @unchecked Sendable {
     init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, fullExpertBank: Bool = false, largePrefillBatch: Bool = false) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
-        self.promptSnapshotKey = EngineConfigSpec.cacheKey(
-            modelPath: modelPath, contextSize: requestedContext,
+        self.promptSnapshotKey = EngineConfigSpec.promptSnapshotKey(
+            modelName: (modelPath as NSString).lastPathComponent,
+            contextSize: requestedContext,
+            kvCacheType: requestedKVCacheType.rawValue,
+            yarnLongContext: requestedYarnLongContext, useMtp: useMtp,
+            deviceExpertCache: deviceExpertCache,
+            expertPrefetch: useExpertPrefetch,
+            fullExpertBank: fullExpertBank,
+            largePrefillBatch: largePrefillBatch)
+        self.legacyPromptSnapshotKey = EngineConfigSpec.cacheKey(
+            modelPath: modelPath,
+            contextSize: requestedContext,
             kvCacheType: requestedKVCacheType.rawValue,
             yarnLongContext: requestedYarnLongContext, useMtp: useMtp,
             deviceExpertCache: deviceExpertCache,
@@ -1447,6 +1462,12 @@ final class LlamaInference: @unchecked Sendable {
     func unload(preservePromptSnapshot: Bool = true) {
         guard !isUnloaded else { return }
         isUnloaded = true
+        // A dense model's live cache is otherwise lost here; persist it before
+        // freeing the context when a same-config reload will need it (hybrid
+        // models no-op: their snapshot is already on disk).
+        if preservePromptSnapshot {
+            persistPromptSnapshotIfNeeded()
+        }
         // Free the linked MTP draft context first: on shared-memory models it
         // references the target through ctx_other, so it must go before the
         // target. Freeing it first also keeps the target alive while the draft
@@ -1730,6 +1751,12 @@ final class LlamaInference: @unchecked Sendable {
         snapshotDirectory.appendingPathComponent(
             PromptSnapshotSpec.metadataFileName(identifier: snapshotIdentifier)).path
     }()
+    private lazy var legacySnapshotMetadataPath: String = {
+        guard legacyPromptSnapshotKey != promptSnapshotKey else { return snapshotMetadataPath }
+        let identifier = PromptSnapshotSpec.identifier(for: legacyPromptSnapshotKey)
+        return snapshotDirectory.appendingPathComponent(
+            PromptSnapshotSpec.metadataFileName(identifier: identifier)).path
+    }()
     /// The exact prompt token IDs captured in the snapshot file (the previous
     /// turn's prompt). Cheap to hold in RAM (4 bytes/token) and used to test
     /// whether the next prompt extends it.
@@ -1749,23 +1776,43 @@ final class LlamaInference: @unchecked Sendable {
         guard !snapshotMetadataLoaded else { return }
         snapshotMetadataLoaded = true
         let fm = FileManager.default
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: snapshotMetadataPath)),
-              let meta = PromptSnapshotSpec.decodeMetadata(data, expectedCacheKey: promptSnapshotKey) else {
+        let candidates: [(path: String, key: String)] = [
+            (snapshotMetadataPath, promptSnapshotKey),
+            (legacySnapshotMetadataPath, legacyPromptSnapshotKey)
+        ]
+        var found: (meta: PromptSnapshotSpec.Metadata, path: String)? = nil
+        var sawMetadataFile = false
+        for candidate in candidates {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: candidate.path)) else {
+                continue
+            }
+            sawMetadataFile = true
+            guard let meta = PromptSnapshotSpec.decodeMetadata(
+                data, expectedCacheKey: candidate.key) else { continue }
+            found = (meta: meta, path: candidate.path)
+            break
+        }
+        guard let result = found else {
+            if sawMetadataFile {
+                FileLogger.shared.info("KV persisted snapshot metadata unusable (key/version mismatch or corrupt); ignoring")
+            }
             return
         }
+        let meta = result.meta
+        let metadataPath = result.path
         let blobURL = snapshotDirectory.appendingPathComponent(meta.blobFileName)
         guard let attrs = try? fm.attributesOfItem(atPath: blobURL.path),
               let size = (attrs[.size] as? NSNumber)?.int64Value,
               size == meta.blobBytes else {
             FileLogger.shared.warn("KV persisted snapshot metadata does not match its blob; ignoring")
-            try? fm.removeItem(atPath: snapshotMetadataPath)
+            try? fm.removeItem(atPath: metadataPath)
             try? fm.removeItem(atPath: blobURL.path)
             return
         }
         snapshotTokens = meta.tokens.map { llama_token($0) }
         snapshotBlobPath = blobURL.path
         hasSnapshot = true
-        FileLogger.shared.debug("KV persisted snapshot found (\(snapshotTokens.count) tokens, \(meta.blobBytes) bytes)")
+        FileLogger.shared.info("KV persisted snapshot loaded (\(snapshotTokens.count) tokens, \(meta.blobBytes) bytes)")
     }
 
     /// Deletes the on-disk prompt-state snapshot and forgets its tokens. Safe to
@@ -1778,7 +1825,7 @@ final class LlamaInference: @unchecked Sendable {
         snapshotTokens = []
         snapshotBlobPath = nil
         snapshotMetadataLoaded = true
-        var paths = [snapshotMetadataPath]
+        var paths = [snapshotMetadataPath, legacySnapshotMetadataPath]
         if let old = oldBlob, old != snapshotMetadataPath { paths.append(old) }
         for path in paths where fm.fileExists(atPath: path) {
             do {
@@ -1868,23 +1915,40 @@ final class LlamaInference: @unchecked Sendable {
         loadPersistedPromptSnapshotIfNeeded()
         guard hasSnapshot, let blobPath = snapshotBlobPath, !snapshotTokens.isEmpty else {
             llama_memory_clear(memory, false)
+            FileLogger.shared.info("KV snapshot unusable — no snapshot to restore (prompt \(promptTokens.count)); full decode")
             return 0
         }
         // Longest common token prefix of the snapshot and the new prompt.
         let maxLCP = min(snapshotTokens.count, promptTokens.count)
         var lcp = 0
         while lcp < maxLCP && snapshotTokens[lcp] == promptTokens[lcp] { lcp += 1 }
-        // The snapshot is one indivisible state blob at position
-        // `snapshotTokens.count`; it can only be restored whole. Require the new
-        // prompt to contain it entirely AND leave >= 1 token to decode for fresh
-        // logits. Anything less can't use the snapshot — re-decode from scratch.
-        guard let restorable = ReuseSurvival.snapshotRestorablePrefix(
-            lcp: lcp,
-            snapshotCount: snapshotTokens.count,
-            promptCount: promptTokens.count) else {
-            llama_memory_clear(memory, false)
-            FileLogger.shared.info("KV snapshot unusable — \(ReuseSurvival.snapshotMissDescription(lcp: lcp, snapshotCount: snapshotTokens.count, promptCount: promptTokens.count)); full decode")
-            return 0
+        let restorable: Int
+        if supportsPartialCacheReuse {
+            // Dense caches support seq_rm, so a snapshot longer than the new
+            // prompt (e.g. an end-of-session screenshot repeated as a new
+            // session's opening prompt) can be trimmed after loading.
+            guard let r = ReuseSurvival.denseSnapshotRestorablePrefix(
+                lcp: lcp,
+                snapshotCount: snapshotTokens.count,
+                promptCount: promptTokens.count) else {
+                llama_memory_clear(memory, false)
+                FileLogger.shared.info("KV snapshot unusable — \(ReuseSurvival.snapshotMissDescription(lcp: lcp, snapshotCount: snapshotTokens.count, promptCount: promptTokens.count)); full decode")
+                return 0
+            }
+            restorable = r
+        } else {
+            // Hybrid/recurrent: one indivisible state blob, whole only. Require
+            // the new prompt to contain it entirely AND leave >= 1 token to
+            // decode for fresh logits.
+            guard let r = ReuseSurvival.snapshotRestorablePrefix(
+                lcp: lcp,
+                snapshotCount: snapshotTokens.count,
+                promptCount: promptTokens.count) else {
+                llama_memory_clear(memory, false)
+                FileLogger.shared.info("KV snapshot unusable — \(ReuseSurvival.snapshotMissDescription(lcp: lcp, snapshotCount: snapshotTokens.count, promptCount: promptTokens.count)); full decode")
+                return 0
+            }
+            restorable = r
         }
         // Start from a clean cache, then load the saved prompt state into seq 0.
         llama_memory_clear(memory, false)
@@ -1899,8 +1963,26 @@ final class LlamaInference: @unchecked Sendable {
             discardPromptSnapshot()
             return 0
         }
+        if supportsPartialCacheReuse, restorable < snapshotTokens.count {
+            guard llama_memory_seq_rm(memory, 0, llama_pos(restorable), -1) else {
+                FileLogger.shared.warn("KV snapshot prefix trim failed at \(restorable)/\(snapshotTokens.count); full decode")
+                llama_memory_clear(memory, false)
+                return 0
+            }
+        }
         FileLogger.shared.debug("KV snapshot restored (\(restorable) tokens, prompt \(promptTokens.count)); decoding \(promptTokens.count - restorable) new")
         return restorable
+    }
+
+    /// Persists the current live sequence state for a later app launch. Used
+    /// for dense models (hybrid models already write their stable pre-primer
+    /// snapshot every turn): a normal dense turn only lives in RAM, so without
+    /// this a stop/relaunch lost the whole prefix. Must run on the serial
+    /// inference queue, when no generation is in flight. No-op if tracking was
+    /// invalidated (failed/cancelled prompt) or the context is invalid.
+    func persistPromptSnapshotIfNeeded() {
+        guard supportsPartialCacheReuse, contextValid, !cachedTokenIds.isEmpty else { return }
+        savePromptSnapshot(cachedTokenIds)
     }
 
     /// Token length of the prompt's "stable prefix" — everything up to (but not

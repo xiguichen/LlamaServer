@@ -150,6 +150,46 @@ final class ReuseSurvivalTests: XCTestCase {
                                                       seqPosMax: 0))
     }
 
+    // MARK: - Dense snapshot restore (sequence trimming allowed)
+
+    func testDenseSnapshotCanTrimToAShorterRepeatedPrompt() {
+        // End-of-session snapshot: prompt + generated reply. A new pi session
+        // repeats the opening prompt, which is a prefix of the snapshot.
+        let snapshotCount = 100
+        let promptCount = 40
+        let lcp = promptCount
+        XCTAssertEqual(ReuseSurvival.denseSnapshotRestorablePrefix(
+                        lcp: lcp, snapshotCount: snapshotCount, promptCount: promptCount),
+                       promptCount - 1,
+                       "must hold one token back to decode fresh logits")
+    }
+
+    func testDenseSnapshotCanTrimAdivergingSuffix() {
+        XCTAssertEqual(ReuseSurvival.denseSnapshotRestorablePrefix(
+                        lcp: 25, snapshotCount: 100, promptCount: 60),
+                       25,
+                       "a dense cache can drop everything past the common prefix")
+    }
+
+    func testDenseSnapshotExtendsNormallyAndLeavesOneToken() {
+        XCTAssertEqual(ReuseSurvival.denseSnapshotRestorablePrefix(
+                        lcp: 30, snapshotCount: 30, promptCount: 60),
+                       30)
+        XCTAssertEqual(ReuseSurvival.denseSnapshotRestorablePrefix(
+                        lcp: 60, snapshotCount: 60, promptCount: 60),
+                       59,
+                       "an identical prompt still needs one decoded token for logits")
+    }
+
+    func testDenseSnapshotRejectedWithoutSharedPrefixOrRoomToDecode() {
+        XCTAssertNil(ReuseSurvival.denseSnapshotRestorablePrefix(
+                        lcp: 0, snapshotCount: 100, promptCount: 40))
+        XCTAssertNil(ReuseSurvival.denseSnapshotRestorablePrefix(
+                        lcp: 1, snapshotCount: 100, promptCount: 1))
+        XCTAssertNil(ReuseSurvival.denseSnapshotRestorablePrefix(
+                        lcp: 0, snapshotCount: 0, promptCount: 40))
+    }
+
     // MARK: - Snapshot restore guard (whole-prompt blobs are never reusable)
 
     /// The 2026-11-14 device log, replayed as pure logic. A 15628-token prompt was

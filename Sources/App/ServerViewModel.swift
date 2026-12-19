@@ -227,6 +227,10 @@ final class ServerViewModel: ObservableObject {
             selectedModelName: selectedModel?.name,
             wasRunning: wasRunning)
         ServerLaunchStateStore.save(state)
+        // A dense model keeps its reusable prefix only in RAM until persisted;
+        // save it now so the next app launch can reuse it. Hybrid models have
+        // already written their snapshot during generation.
+        httpServer?.persistPromptSnapshot()
         savedStateMessage = wasRunning
             ? "State saved — server will resume on next launch."
             : "State saved — model and settings will restore on next launch."
@@ -237,6 +241,13 @@ final class ServerViewModel: ObservableObject {
         guard appIsActive != active else { return }
         appIsActive = active
         inference?.setPaused(!active)
+        if !active {
+            // Background termination can kill the process before any Stop tap:
+            // give dense models a chance to persist their live prefix for the
+            // next launch. Queued on the inference queue, so it runs only when
+            // no generation is mutating the cache.
+            httpServer?.persistPromptSnapshot()
+        }
     }
 
     /// URLs of the on-disk logs, for ShareLink / the Files app. One file per

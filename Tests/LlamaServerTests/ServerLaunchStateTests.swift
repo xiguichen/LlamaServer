@@ -71,6 +71,31 @@ final class ServerLaunchStateTests: XCTestCase {
                        "persisted snapshot lookup must use the same cache key after app restart")
     }
 
+    /// iOS can move the app's data container (new UUID directory) on an
+    /// update/reinstall while Documents/models survives. The snapshot key must
+    /// use the model file name so it still matches in the new container.
+    func testPromptSnapshotKeyIsIndependentOfSandboxContainerPath() {
+        let oldPath = "/var/mobile/Containers/Data/Application/OLD/Documents/models/model.gguf"
+        let newPath = "/var/mobile/Containers/Data/Application/NEW/Documents/models/model.gguf"
+        let oldKey = EngineConfigSpec.promptSnapshotKey(
+            modelName: (oldPath as NSString).lastPathComponent,
+            contextSize: 262144, kvCacheType: "q8_0", yarnLongContext: false,
+            useMtp: false, deviceExpertCache: false, expertPrefetch: true)
+        let newKey = EngineConfigSpec.promptSnapshotKey(
+            modelName: (newPath as NSString).lastPathComponent,
+            contextSize: 262144, kvCacheType: "q8_0", yarnLongContext: false,
+            useMtp: false, deviceExpertCache: false, expertPrefetch: true)
+        XCTAssertEqual(oldKey, newKey,
+                       "a container move must not change the persisted snapshot key")
+        XCTAssertEqual(oldKey, "model.gguf|262144|q8_0|false|false|false|true")
+        XCTAssertNotEqual(oldKey,
+                          EngineConfigSpec.promptSnapshotKey(
+                            modelName: "model.gguf", contextSize: 262144,
+                            kvCacheType: "q4_0", yarnLongContext: false,
+                            useMtp: false, deviceExpertCache: false, expertPrefetch: true),
+                          "settings must still distinguish engine configs")
+    }
+
     func testLegacySavedStateWithoutFullBankDecodesAsOff() {
         // State written before the Full expert bank toggle has no such key:
         // it must still restore, with the new setting off.

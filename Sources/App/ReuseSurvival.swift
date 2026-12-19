@@ -112,6 +112,24 @@ enum ReuseSurvival {
         return snapshotCount
     }
 
+    /// Whether a dense snapshot can be restored when the new prompt shares a
+    /// prefix with it, returning how many prompt tokens can stay resident.
+    ///
+    /// Unlike a hybrid/recurrent blob (indivisible, whole only), a dense cache
+    /// supports `llama_memory_seq_rm`, so a snapshot taken after a session
+    /// (prompt + generated tokens) is still useful for a new session repeating
+    /// the same opening prompt: load it, trim the suffix beyond `lcp`, and
+    /// decode the rest. Always leaves at least one prompt token to decode for
+    /// fresh logits. Returns nil when no prefix can be reused.
+    static func denseSnapshotRestorablePrefix(lcp: Int,
+                                              snapshotCount: Int,
+                                              promptCount: Int) -> Int? {
+        guard snapshotCount > 0, promptCount > 1 else { return nil }
+        let shared = min(min(lcp, snapshotCount), promptCount)
+        let reuse = min(shared, promptCount - 1)
+        return reuse > 0 ? reuse : nil
+    }
+
     /// Why a snapshot restore missed, for the INFO line logged when a turn
     /// unexpectedly falls back to a full decode. A mid-session prompt edit
     /// (e.g. pi adding a system-prompt section on session reload) shows up as

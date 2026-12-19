@@ -33,4 +33,30 @@ enum EngineConfigSpec {
         let withBank = fullExpertBank ? key + "|fullExpertBank" : key
         return largePrefillBatch ? withBank + "|largePrefillBatch" : withBank
     }
+
+    /// Cache key for the persisted KV prompt snapshot.
+    ///
+    /// Uses the model's file name, not its absolute path. iOS can move the
+    /// app's data container to a new UUID on an update/reinstall while
+    /// `Documents/models` and Application Support files survive; hashing the
+    /// old absolute path would then look for a different snapshot file and
+    /// silently report `0 reused` after a deploy. Model file names are unique
+    /// inside `Documents/models`, so the name alone identifies the model.
+    static func promptSnapshotKey(modelName: String,
+                                  contextSize: Int,
+                                  kvCacheType: String,
+                                  yarnLongContext: Bool,
+                                  useMtp: Bool,
+                                  deviceExpertCache: Bool,
+                                  expertPrefetch: Bool,
+                                  fullExpertBank: Bool = false,
+                                  largePrefillBatch: Bool = false) -> String {
+        // Same format as `cacheKey`; only the first component changes from the
+        // sandbox-absolute model path to the stable model file name.
+        Self.cacheKey(modelPath: modelName, contextSize: contextSize,
+                      kvCacheType: kvCacheType, yarnLongContext: yarnLongContext,
+                      useMtp: useMtp, deviceExpertCache: deviceExpertCache,
+                      expertPrefetch: expertPrefetch, fullExpertBank: fullExpertBank,
+                      largePrefillBatch: largePrefillBatch)
+    }
 }

@@ -29,18 +29,31 @@ detail in `AGENTS.md`.
   suffix. This is real reuse:
   `KV snapshot restored (48337 tokens, prompt 48450); decoding 113 new`.
 - The snapshot now lives under Application Support (`PromptSnapshots/`), keyed
-  by `EngineConfigSpec.cacheKey` through the deterministic FNV-1a identifier in
-  `PromptSnapshotSpec`. A metadata sidecar stores the exact token IDs, blob
-  file name, and blob size; blob names are versioned and metadata is written
-  atomically, so a crash mid-save never pairs old tokens with a new blob.
-  `LlamaInference` loads the metadata at init: a same-config reload (app
-  restart, or a context-invalid rebuild) restores the previous prefix instead
-  of cold-prefilling it again. A model/settings change keys a different file
-  (and `ServerViewModel` passes `preservePromptSnapshot: false` to `unload`),
-  deleting incompatible snapshots; saving prunes stale artifacts. Across app
-  restarts, `ServerLaunchState` restores the model/settings only from the last
-  explicit **Save State** tap (and auto-starts if saved while running), keeping
-  `EngineConfigSpec.cacheKey` matched to the persisted snapshot.
+  by `EngineConfigSpec.promptSnapshotKey` (model file name + settings, not the
+  sandbox-absolute path, which can change when iOS moves the app container)
+  through the deterministic FNV-1a identifier in `PromptSnapshotSpec`. A
+  metadata sidecar stores the exact token IDs, blob file name, and blob size;
+  blob names are versioned and metadata is written atomically, so a crash
+  mid-save never pairs old tokens with a new blob. `LlamaInference` loads one
+  legacy absolute-path-keyed snapshot once for migration after an upgrade, then
+  rewrites it under the stable key on the next save. It loads the metadata at
+  init: a same-config reload (app restart, or a context-invalid rebuild)
+  restores the previous prefix instead of cold-prefilling it again. A
+  model/settings change keys a different file (and `ServerViewModel` passes
+  `preservePromptSnapshot: false` to `unload`), deleting incompatible snapshots;
+  saving prunes stale artifacts. Across app restarts, `ServerLaunchState`
+  restores the model/settings only from the last explicit **Save State** tap
+  (and auto-starts if saved while running), keeping the snapshot key matched
+  to the persisted state.
+- Dense caches persist their live prefix too: besides the capture before
+  `recreateContext()`, `persistPromptSnapshotIfNeeded()` runs through the same
+  serial inference queue on Save State, backgrounding, server stop, and a
+  same-config `unload(preservePromptSnapshot: true)`. On the fresh context it
+  restores the blob and trims it to the shared token prefix with `seq_rm`
+  (`ReuseSurvival.denseSnapshotRestorablePrefix`), leaving one prompt token to
+  decode for fresh logits. On a hybrid/recurrent cache the restore remains
+  whole-state-only, so a snapshot that is longer than the new prompt (or whose
+  prefix changed) cannot be used and is rejected with an INFO line.
 - Long hybrid/recurrent prefills checkpoint the stable prefix every 16,384
   decoded tokens, on pause, and on cancellation (`PromptSnapshotSpec.
   checkpointDue` + `savePrefillCheckpoint`), always before the primer boundary.
