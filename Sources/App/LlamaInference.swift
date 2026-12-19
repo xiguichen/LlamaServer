@@ -116,6 +116,13 @@ final class LlamaInference: @unchecked Sendable {
     /// sandbox-absolute path) so a same-config reload on a relaunch finds the
     /// snapshot even if iOS moved the app data container.
     private let promptSnapshotKey: String
+    /// Explicitly saved state (the UI Save State button) always lives on disk
+    /// under this separate key and is only loaded by the explicit Load action.
+    /// It never shares metadata with automatic snapshots.
+    private let manualSnapshotKey: String
+    /// Whether automatic snapshot save/restore uses RAM instead of disk. User
+    /// saves are always disk-backed regardless of this setting.
+    private let inMemorySnapshot: Bool
     /// Previous builds keyed snapshots by the absolute model path. Kept only
     /// to migrate an existing snapshot once after an upgrade; new saves always
     /// use `promptSnapshotKey`.
@@ -304,10 +311,11 @@ final class LlamaInference: @unchecked Sendable {
         }
     }
 
-    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, fullExpertBank: Bool = false, largePrefillBatch: Bool = false) throws {
+    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, fullExpertBank: Bool = false, largePrefillBatch: Bool = false, inMemorySnapshot: Bool = false) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
-        self.promptSnapshotKey = EngineConfigSpec.promptSnapshotKey(
+        self.inMemorySnapshot = inMemorySnapshot
+        let snapshotKey = EngineConfigSpec.promptSnapshotKey(
             modelName: (modelPath as NSString).lastPathComponent,
             contextSize: requestedContext,
             kvCacheType: requestedKVCacheType.rawValue,
@@ -316,6 +324,8 @@ final class LlamaInference: @unchecked Sendable {
             expertPrefetch: useExpertPrefetch,
             fullExpertBank: fullExpertBank,
             largePrefillBatch: largePrefillBatch)
+        self.promptSnapshotKey = snapshotKey
+        self.manualSnapshotKey = EngineConfigSpec.manualSnapshotKey(snapshotKey)
         self.legacyPromptSnapshotKey = EngineConfigSpec.cacheKey(
             modelPath: modelPath,
             contextSize: requestedContext,
@@ -736,13 +746,21 @@ final class LlamaInference: @unchecked Sendable {
         // ceiling: model + compute + charged KV. Use the smaller KV budget for
         // messages and slack; `computeReserveBytes` alone would quote headroom
         // the machine does not have.
+        // In-memory automatic snapshots hold a serialized copy of the target
+        // sequence state (~the target KV cache plus the session-anchor share).
+        // Charge that per-token reserve so the context plan never spends the
+        // same bytes on both the KV cache and the RAM snapshot.
+        let snapshotBytesPerToken = inMemorySnapshot
+            ? KVCacheSpec.inMemorySnapshotBytesPerToken(targetKvBytesPerToken: kvBytesPerToken)
+            : 0
         var plan = KVCacheSpec.contextPlan(
             budgetBytes: budget,
             modelBytes: planModelBytes,
             chargedBytesPerToken: chargedBytesPerToken,
             desiredContext: effective,
             useMtp: useMtp,
-            largePrefillBatch: useLargeBatch)
+            largePrefillBatch: useLargeBatch,
+            snapshotBytesPerToken: snapshotBytesPerToken)
         var plannedExpertSlots = 0
         var plannedExpertPrefetch = false
         var plannedExpertPrefetchCap = 0
@@ -755,7 +773,7 @@ final class LlamaInference: @unchecked Sendable {
         if streamExperts, Self.ggufMeta(loadedModel, key: "general.architecture") == "qwen4exp" {
             let cache = ExpertStreamSpec.plan(
                 kvBudgetBytes: plan.bindingKvBudgetBytes,
-                contextBytes: plan.contextSize * chargedBytesPerToken,
+                contextBytes: plan.contextSize * (chargedBytesPerToken + snapshotBytesPerToken),
                 bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
                 maxSlots: ExpertStreamSpec.slotCap(
                     deviceCache: deviceExpertCache,
@@ -770,7 +788,8 @@ final class LlamaInference: @unchecked Sendable {
                     desiredContext: effective,
                     useMtp: useMtp,
                     extraReserveBytes: cache.reserveBytes,
-                    largePrefillBatch: useLargeBatch)
+                    largePrefillBatch: useLargeBatch,
+                    snapshotBytesPerToken: snapshotBytesPerToken)
                 if deviceExpertCache {
                     // The same budget, spent on the device bank instead of CPU
                     // slots: the fork's MoE cache uploads the selected experts
@@ -801,10 +820,11 @@ final class LlamaInference: @unchecked Sendable {
             ? plan.systemComputeBytes : plan.computeReserveBytes
         let kvTokenSize = ByteCountFormatter.string(fromByteCount: Int64(chargedBytesPerToken), countStyle: .memory)
         let kvBudgetStr = ByteCountFormatter.string(fromByteCount: Int64(kvBudget), countStyle: .memory)
-        if kvBudget < chargedBytesPerToken * 256 {
+        let totalChargedBytesPerToken = chargedBytesPerToken + snapshotBytesPerToken
+        if kvBudget < totalChargedBytesPerToken * 256 {
             llama_model_free(loadedModel)
             throw InferenceError.insufficientMemory(
-                "Not enough memory for \(requestedContext)-token context (KV cache needs ~\(kvTokenSize)/token across every context [\(chargeDesc)], only \(kvBudgetStr) available). Close other apps or reduce context size.")
+                "Not enough memory for \(requestedContext)-token context (KV cache needs ~\(kvTokenSize)/token across every context [\(chargeDesc)]\(inMemorySnapshot ? " plus in-memory snapshot reserve" : ""), only \(kvBudgetStr) available). Close other apps or reduce context size.")
         }
         if plan.systemCap < plan.processCap {
             let wiredStr = ByteCountFormatter.string(fromByteCount: Int64(KVCacheSpec.systemWiredBudgetBytes), countStyle: .memory)
@@ -844,7 +864,8 @@ final class LlamaInference: @unchecked Sendable {
         // A >=32k context still needs `prewarmMetal` first: on a fresh launch
         // the Metal backend's async shader-set init can still be running and a
         // large context creation null-derefs in ggml_metal_buffer_is_shared.
-        let kvSlack = kvBudget - chargedBytesPerToken * effective
+        let kvSlack = kvBudget - totalChargedBytesPerToken * effective
+        let snapshotReserveAtContext = snapshotBytesPerToken * effective
         let effectiveBatch = min(effective, plan.batchSize)
         let fastPrefill = effectiveBatch >= 1024
         self.batchSize = effectiveBatch
@@ -966,7 +987,10 @@ final class LlamaInference: @unchecked Sendable {
             : expertCacheSlots > 0
             ? ", expert slots \(expertCacheSlots)/layer ubatch 1 (prefill is per-token; see ExpertStreamSpec)"
             : ""
-        FileLogger.shared.info("creating context (\(effective) tokens, batch \(batchSize) [fast prefill \(fastPrefill), kv slack \(kvSlack / (1024 * 1024)) MB], swa_window \(nSwa), swa_full on, mtp=\(wantMtp)\(expertNote)) for '\(self.modelName)'")
+        let snapshotNote = inMemorySnapshot
+            ? ", in-memory snapshot reserve ~\(snapshotReserveAtContext / (1024 * 1024)) MB"
+            : ""
+        FileLogger.shared.info("creating context (\(effective) tokens, batch \(batchSize) [fast prefill \(fastPrefill), kv slack \(kvSlack / (1024 * 1024)) MB]\(snapshotNote), swa_window \(nSwa), swa_full on, mtp=\(wantMtp)\(expertNote)) for '\(self.modelName)'")
         guard let ctx = llama_init_from_model(loadedModel, ctxParams) else {
             FileLogger.shared.error("context creation returned NULL (ctx=\(effective), batch=\(batchSize))")
             let ctxMem = ByteCountFormatter.string(fromByteCount: Int64(chargedBytesPerToken * effective), countStyle: .memory)
@@ -1015,6 +1039,7 @@ final class LlamaInference: @unchecked Sendable {
         loadPhases.record("context", seconds: ctxCreateSeconds)
         if wantMtp { loadPhases.record("mtp draft", seconds: mtpSetupSeconds) }
         FileLogger.shared.info("load phases: \(loadPhases.summary())")
+        FileLogger.shared.info("automatic prompt snapshots: \(inMemorySnapshot ? "memory" : "disk")")
         loadPersistedPromptSnapshotIfNeeded()
     }
 
@@ -1464,8 +1489,10 @@ final class LlamaInference: @unchecked Sendable {
         isUnloaded = true
         // A dense model's live cache is otherwise lost here; persist it before
         // freeing the context when a same-config reload will need it (hybrid
-        // models no-op: their snapshot is already on disk).
-        if preservePromptSnapshot {
+        // models no-op: their snapshot is already on disk). An in-memory
+        // snapshot belongs to this instance and cannot survive unload, so skip
+        // the pointless serialization in that mode.
+        if preservePromptSnapshot && !inMemorySnapshot {
             persistPromptSnapshotIfNeeded()
         }
         // Free the linked MTP draft context first: on shared-memory models it
@@ -1489,9 +1516,12 @@ final class LlamaInference: @unchecked Sendable {
             hasSnapshot = false
             snapshotTokens = []
             snapshotBlobPath = nil
+            snapshotMemoryData = nil
+            anchorMemoryData = nil
             snapshotMetadataLoaded = true
         } else {
             discardPromptSnapshot()
+            discardAnchorSnapshot(removeDisk: true)
         }
         // Release the (small) bookkeeping arrays too. `unload()` is terminal, so
         // nothing may keep a multi-hundred-thousand-token array alive while the
@@ -1515,7 +1545,8 @@ final class LlamaInference: @unchecked Sendable {
 
     /// Applies the model's built-in chat template (when present) to a list of
     /// messages, falling back to a generic ChatML-style layout.
-    func formatPrompt(messages: [ChatMessage], format: ToolWireFormat = .jsonHermes) -> String {
+    func formatPrompt(messages: [ChatMessage], format: ToolWireFormat = .jsonHermes,
+                      addGenerationPrompt: Bool = true) -> String {
         // Render every message exactly once. `promptText` serializes replayed
         // tool-call envelopes, and the old sizing pass rendered each message a
         // second time just to count UTF-8 bytes.
@@ -1536,14 +1567,14 @@ final class LlamaInference: @unchecked Sendable {
             // strdup returns nil only on allocation failure — fall back safely
             // instead of force-unwrapping (which would crash).
             guard let rolePtr = strdup(message.role) else {
-                return fallbackPrompt(messages: messages, format: format)
+                return fallbackPrompt(messages: messages, format: format, addGenerationPrompt: addGenerationPrompt)
             }
             allocated.append(rolePtr)
             // The rendered content is never nil: an assistant turn that only
             // carries tool_calls reconstructs the envelope text here, so the
             // template engine never receives a nil content pointer.
             guard let contentPtr = strdup(message.content) else {
-                return fallbackPrompt(messages: messages, format: format)
+                return fallbackPrompt(messages: messages, format: format, addGenerationPrompt: addGenerationPrompt)
             }
             allocated.append(contentPtr)
             cMessages.append(
@@ -1574,7 +1605,7 @@ final class LlamaInference: @unchecked Sendable {
                 tmpl,
                 ptr.baseAddress,
                 ptr.count,
-                true,            // add assistant generation prompt
+                addGenerationPrompt, // add assistant generation prompt
                 &buffer,
                 Int32(buffer.count)
             )
@@ -1582,7 +1613,7 @@ final class LlamaInference: @unchecked Sendable {
 
         if written < 0 {
             FileLogger.shared.debug("chat template: llama_chat_apply_template failed (written=\(written)) — rendering with the built-in \(format) layout")
-            return fallbackPrompt(messages: messages, format: format)
+            return fallbackPrompt(messages: messages, format: format, addGenerationPrompt: addGenerationPrompt)
         }
 
         if Int(written) >= buffer.count {
@@ -1592,12 +1623,12 @@ final class LlamaInference: @unchecked Sendable {
             // array (out-of-bounds read / garbage / crash).
             buffer = [CChar](repeating: 0, count: Int(written) + 1)
             let retry = cMessages.withUnsafeBufferPointer { ptr -> Int32 in
-                llama_chat_apply_template(tmpl, ptr.baseAddress, ptr.count, true,
+                llama_chat_apply_template(tmpl, ptr.baseAddress, ptr.count, addGenerationPrompt,
                                           &buffer, Int32(buffer.count))
             }
             if retry < 0 {
                 FileLogger.shared.debug("chat template: llama_chat_apply_template failed on retry (written=\(retry)) — rendering with the built-in \(format) layout")
-                return fallbackPrompt(messages: messages, format: format)
+                return fallbackPrompt(messages: messages, format: format, addGenerationPrompt: addGenerationPrompt)
             }
             return String(cString: buffer)
         }
@@ -1606,7 +1637,8 @@ final class LlamaInference: @unchecked Sendable {
         return String(cString: buffer)
     }
 
-    private func fallbackPrompt(messages: [ChatMessage], format: ToolWireFormat = .jsonHermes) -> String {
+    private func fallbackPrompt(messages: [ChatMessage], format: ToolWireFormat = .jsonHermes,
+                                addGenerationPrompt: Bool = true) -> String {
         // Only reached when `llama_chat_apply_template` declines the model's
         // template (or the model has none) — for this family it does not: on
         // device the model's own template renders, and it produces this same
@@ -1618,8 +1650,34 @@ final class LlamaInference: @unchecked Sendable {
         for message in messages {
             out += "<|im_start|>\(message.role)\n\(message.promptText(format: format))<|im_end|>\n"
         }
-        out += "<|im_start|>assistant\n"
+        if addGenerationPrompt {
+            out += "<|im_start|>assistant\n"
+        }
         return out
+    }
+
+    /// Tokenizes a request's leading contiguous `system` messages (the
+    /// system/skills/tools prefix pi and opencode send) into the exact token
+    /// prefix that starts the full prompt. Must run on the serial inference
+    /// queue. Returns nil when there is no system prefix or tokenization fails.
+    func sessionPrefixTokens(leadingSystemMessages: [ChatMessage],
+                             format: ToolWireFormat) -> [llama_token]? {
+        guard !leadingSystemMessages.isEmpty else { return nil }
+        let text = formatPrompt(messages: leadingSystemMessages, format: format,
+                                addGenerationPrompt: false)
+        guard let tokens = try? tokenize(text, addBOS: true), !tokens.isEmpty else {
+            return nil
+        }
+        return tokens
+    }
+
+    /// Descriptor for the first/continuation request session anchor:
+    /// tokenized leading system prefix, its SHA, and whether the request is the
+    /// explicit first message of a conversation.
+    struct SessionAnchorRequest {
+        let sha: String
+        let prefixTokens: [llama_token]
+        let firstRequest: Bool
     }
 
     // MARK: - Tokenization
@@ -1757,24 +1815,70 @@ final class LlamaInference: @unchecked Sendable {
         return snapshotDirectory.appendingPathComponent(
             PromptSnapshotSpec.metadataFileName(identifier: identifier)).path
     }()
-    /// The exact prompt token IDs captured in the snapshot file (the previous
-    /// turn's prompt). Cheap to hold in RAM (4 bytes/token) and used to test
-    /// whether the next prompt extends it.
+    /// The exact prompt token IDs captured in the automatic snapshot (the
+    /// previous turn's prompt, or a dense live prefix). Cheap to hold in RAM
+    /// (4 bytes/token) and used to test whether the next prompt extends it.
     private var snapshotTokens: [llama_token] = []
-    /// Whether the current snapshot metadata + versioned blob pair is valid.
+    /// Whether the current automatic snapshot metadata + blob/data pair is valid.
     private var hasSnapshot = false
-    /// Path to the versioned blob named by the metadata sidecar.
+    /// Path to the versioned blob named by the metadata sidecar (disk mode).
     private var snapshotBlobPath: String?
+    /// Raw `llama_state_seq_get_data` payload for the memory-backed automatic
+    /// snapshot (memory mode). Never persisted.
+    private var snapshotMemoryData: Data?
     /// True once persisted metadata has been consulted (or discarded), so a
     /// missing snapshot is not re-read on every turn.
     private var snapshotMetadataLoaded = false
 
-    /// Loads this engine config's valid persisted snapshot once. The metadata
-    /// carries the exact prompt token IDs and blob size, so a truncated blob or
-    /// metadata from another config is ignored before llama.cpp touches it.
+    // --- Session prefix anchor (system prompt + skills block) -----------------
+    // The first request of a pi/opencode session carries the reusable system
+    // prompt (including skills/tools instructions). We save a snapshot of that
+    // leading prefix keyed by the SHA-256 of its token IDs. Later requests with
+    // the same SHA can restore it even when the live cache/prompt history was
+    // changed by a new session or /compact.
+    private var anchorSHA: String?
+    private var anchorTokens: [llama_token] = []
+    private var anchorBlobPath: String?
+    private var anchorMemoryData: Data?
+    private var hasAnchorSnapshot = false
+
+    private func metadataPath(for cacheKey: String) -> String {
+        let identifier = PromptSnapshotSpec.identifier(for: cacheKey)
+        return snapshotDirectory.appendingPathComponent(
+            PromptSnapshotSpec.metadataFileName(identifier: identifier)).path
+    }
+
+    private func anchorCacheKey(_ sha: String) -> String {
+        PromptSessionSpec.anchorCacheKey(configKey: promptSnapshotKey, prefixSHA: sha)
+    }
+
+    private func validateBlob(_ meta: PromptSnapshotSpec.Metadata,
+                              metadataPath: String) -> URL? {
+        let fm = FileManager.default
+        let blobURL = snapshotDirectory.appendingPathComponent(meta.blobFileName)
+        guard let attrs = try? fm.attributesOfItem(atPath: blobURL.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value,
+              size == meta.blobBytes else {
+            FileLogger.shared.warn("KV persisted snapshot metadata does not match its blob; ignoring")
+            try? fm.removeItem(atPath: metadataPath)
+            try? fm.removeItem(atPath: blobURL.path)
+            return nil
+        }
+        return blobURL
+    }
+
+    /// Loads this engine config's valid persisted automatic snapshot once. The
+    /// metadata carries the exact prompt token IDs and blob size, so a truncated
+    /// blob or metadata from another config is ignored before llama.cpp touches
+    /// it. Memory mode intentionally skips disk restoration for automatic
+    /// snapshots; explicit saved state lives under a separate manual key.
     private func loadPersistedPromptSnapshotIfNeeded() {
         guard !snapshotMetadataLoaded else { return }
         snapshotMetadataLoaded = true
+        if inMemorySnapshot {
+            FileLogger.shared.debug("KV automatic snapshots use memory — skipping persisted automatic snapshot")
+            return
+        }
         let fm = FileManager.default
         let candidates: [(path: String, key: String)] = [
             (snapshotMetadataPath, promptSnapshotKey),
@@ -1799,20 +1903,30 @@ final class LlamaInference: @unchecked Sendable {
             return
         }
         let meta = result.meta
-        let metadataPath = result.path
-        let blobURL = snapshotDirectory.appendingPathComponent(meta.blobFileName)
-        guard let attrs = try? fm.attributesOfItem(atPath: blobURL.path),
-              let size = (attrs[.size] as? NSNumber)?.int64Value,
-              size == meta.blobBytes else {
-            FileLogger.shared.warn("KV persisted snapshot metadata does not match its blob; ignoring")
-            try? fm.removeItem(atPath: metadataPath)
-            try? fm.removeItem(atPath: blobURL.path)
-            return
-        }
+        guard let blobURL = validateBlob(meta, metadataPath: result.path) else { return }
         snapshotTokens = meta.tokens.map { llama_token($0) }
         snapshotBlobPath = blobURL.path
+        snapshotMemoryData = nil
         hasSnapshot = true
         FileLogger.shared.info("KV persisted snapshot loaded (\(snapshotTokens.count) tokens, \(meta.blobBytes) bytes)")
+    }
+
+    private func removeSnapshotFiles(cacheKey: String, blobPath: String?) {
+        let fm = FileManager.default
+        let metaPath = metadataPath(for: cacheKey)
+        if fm.fileExists(atPath: metaPath) {
+            try? fm.removeItem(atPath: metaPath)
+        }
+        if let blob = blobPath, fm.fileExists(atPath: blob) {
+            try? fm.removeItem(atPath: blob)
+        }
+        if let names = try? fm.contentsOfDirectory(atPath: snapshotDirectory.path) {
+            let id = PromptSnapshotSpec.identifier(for: cacheKey)
+            for name in PromptSnapshotSpec.staleArtifactNames(existing: names, keeping: [],
+                                                              identifier: id) {
+                try? fm.removeItem(atPath: snapshotDirectory.appendingPathComponent(name).path)
+            }
+        }
     }
 
     /// Deletes the on-disk prompt-state snapshot and forgets its tokens. Safe to
@@ -1824,9 +1938,10 @@ final class LlamaInference: @unchecked Sendable {
         hasSnapshot = false
         snapshotTokens = []
         snapshotBlobPath = nil
+        snapshotMemoryData = nil
         snapshotMetadataLoaded = true
-        var paths = [snapshotMetadataPath, legacySnapshotMetadataPath]
-        if let old = oldBlob, old != snapshotMetadataPath { paths.append(old) }
+        var paths = Set([snapshotMetadataPath, legacySnapshotMetadataPath])
+        if let old = oldBlob { paths.insert(old) }
         for path in paths where fm.fileExists(atPath: path) {
             do {
                 try fm.removeItem(atPath: path)
@@ -1836,16 +1951,58 @@ final class LlamaInference: @unchecked Sendable {
         }
     }
 
-    /// Serializes the current sequence-0 state (which must equal `promptTokens`)
-    /// to a versioned blob and atomically replaces the metadata sidecar. The
-    /// old metadata+blob pair stays valid until the new pair is complete, so a
-    /// failed/crashed save cannot pair new tokens with an old blob. Best-effort.
-    private func savePromptSnapshot(_ promptTokens: [llama_token]) {
-        let n = promptTokens.count
-        guard contextValid, n > 0 else { return }
+    private func discardAnchorSnapshot(removeDisk: Bool) {
+        if removeDisk, let sha = anchorSHA {
+            removeSnapshotFiles(cacheKey: anchorCacheKey(sha), blobPath: anchorBlobPath)
+        }
+        anchorSHA = nil
+        anchorTokens = []
+        anchorBlobPath = nil
+        anchorMemoryData = nil
+        hasAnchorSnapshot = false
+    }
+
+    /// Serializes the current sequence-0 state into the selected automatic
+    /// storage (RAM or disk). Returns nil if llama.cpp could not produce it.
+    private func captureMemorySnapshot(_ tokens: [llama_token]) -> Data? {
+        let n = tokens.count
+        guard contextValid, n > 0 else { return nil }
+        synchronizeGPUContexts()
+        let size = llama_state_seq_get_size(context, 0)
+        guard size > 0 else {
+            FileLogger.shared.warn("KV prompt-state memory snapshot size failed")
+            return nil
+        }
+        var data = Data(count: Int(size))
+        let written = data.withUnsafeMutableBytes { raw -> Int in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return llama_state_seq_get_data(context, base, size, 0)
+        }
+        guard written > 0 else {
+            FileLogger.shared.warn("KV prompt-state memory snapshot save failed")
+            return nil
+        }
+        if written < data.count {
+            data.removeSubrange(written..<data.count)
+        }
+        return data
+    }
+
+    /// Writes a versioned sequence-state blob + metadata sidecar under a cache
+    /// key. The old metadata+blob pair stays valid until the new pair is
+    /// complete, so a failed/crashed save cannot pair new tokens with an old
+    /// blob. Best-effort; returns the new blob path.
+    private func writeDiskSnapshot(_ tokens: [llama_token],
+                                   cacheKey: String,
+                                   metadataPath: String,
+                                   prefixSHA: String?) -> String? {
+        let n = tokens.count
+        guard contextValid, n > 0 else { return nil }
+        synchronizeGPUContexts()
         let fm = FileManager.default
+        let identifier = PromptSnapshotSpec.identifier(for: cacheKey)
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let blobName = PromptSnapshotSpec.blobFileName(identifier: snapshotIdentifier, nonce: nonce)
+        let blobName = PromptSnapshotSpec.blobFileName(identifier: identifier, nonce: nonce)
         let blobURL = snapshotDirectory.appendingPathComponent(blobName)
         var blobCreated = false
         do {
@@ -1854,55 +2011,136 @@ final class LlamaInference: @unchecked Sendable {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? dirURL.setResourceValues(values)
-            let written = promptTokens.withUnsafeBufferPointer { buf in
+            let written = tokens.withUnsafeBufferPointer { buf in
                 llama_state_seq_save_file(context, blobURL.path, 0, buf.baseAddress, n)
             }
             guard written > 0 else {
                 try? fm.removeItem(atPath: blobURL.path)
                 FileLogger.shared.warn("KV prompt-state snapshot save failed")
-                return
+                return nil
             }
             blobCreated = true
             let attrs = try fm.attributesOfItem(atPath: blobURL.path)
             let blobBytes = (attrs[.size] as? NSNumber)?.int64Value ?? Int64(written)
             guard let metaData = PromptSnapshotSpec.encodeMetadata(
-                cacheKey: promptSnapshotKey, blobFileName: blobName,
-                blobBytes: blobBytes, tokens: promptTokens.map { Int32($0) }) else {
+                cacheKey: cacheKey, blobFileName: blobName,
+                blobBytes: blobBytes, tokens: tokens.map { Int32($0) },
+                prefixSHA: prefixSHA) else {
                 try? fm.removeItem(atPath: blobURL.path)
                 FileLogger.shared.warn("KV prompt-state snapshot metadata encode failed")
-                return
+                return nil
             }
-            try metaData.write(to: URL(fileURLWithPath: snapshotMetadataPath), options: .atomic)
-            let oldBlob = snapshotBlobPath
-            snapshotTokens = promptTokens
-            snapshotBlobPath = blobURL.path
-            hasSnapshot = true
-            snapshotMetadataLoaded = true
-            if let old = oldBlob, old != blobURL.path {
-                try? fm.removeItem(atPath: old)
-            }
+            try metaData.write(to: URL(fileURLWithPath: metadataPath), options: .atomic)
             let keeping: Set<String> = [
-                PromptSnapshotSpec.metadataFileName(identifier: snapshotIdentifier),
+                PromptSnapshotSpec.metadataFileName(identifier: identifier),
                 blobName
             ]
             if let names = try? fm.contentsOfDirectory(atPath: snapshotDirectory.path) {
-                for name in PromptSnapshotSpec.staleArtifactNames(existing: names, keeping: keeping) {
+                for name in PromptSnapshotSpec.staleArtifactNames(existing: names, keeping: keeping,
+                                                                  identifier: identifier) {
                     try? fm.removeItem(atPath: snapshotDirectory.appendingPathComponent(name).path)
                 }
             }
-            FileLogger.shared.debug("KV prompt-state snapshot saved (\(n) tokens, \(blobBytes) bytes)")
+            FileLogger.shared.debug("KV prompt-state snapshot saved (\(n) tokens, \(blobBytes) bytes, key \(cacheKey))")
+            return blobURL.path
         } catch {
             if blobCreated { try? fm.removeItem(atPath: blobURL.path) }
             FileLogger.shared.warn("KV prompt-state snapshot save failed: \(error.localizedDescription)")
+            return nil
         }
     }
 
-    /// Restores the prompt-state snapshot when `promptTokens` is a strict
-    /// extension of the snapshotted prompt, returning the number of leading
-    /// tokens now resident in the cache (so the caller decodes only the suffix).
-    /// Returns 0 (after clearing the cache) when the snapshot can't be applied.
-    /// Used by hybrid/recurrent models (no seq_rm trim) and by dense models on
-    /// the fresh context built by `recreateContext()`.
+    private func savePromptSnapshot(_ promptTokens: [llama_token]) {
+        if inMemorySnapshot {
+            guard let data = captureMemorySnapshot(promptTokens) else { return }
+            snapshotMemoryData = data
+            snapshotBlobPath = nil
+            snapshotTokens = promptTokens
+            hasSnapshot = true
+            snapshotMetadataLoaded = true
+            FileLogger.shared.debug("KV prompt-state snapshot saved in memory (\(promptTokens.count) tokens, \(data.count) bytes)")
+            return
+        }
+        guard let path = writeDiskSnapshot(promptTokens, cacheKey: promptSnapshotKey,
+                                           metadataPath: snapshotMetadataPath,
+                                           prefixSHA: nil) else { return }
+        snapshotMemoryData = nil
+        snapshotBlobPath = path
+        snapshotTokens = promptTokens
+        hasSnapshot = true
+        snapshotMetadataLoaded = true
+    }
+
+    /// Ensures the anchor record for `sha` is loaded from its storage. Returns
+    /// true when a usable anchor snapshot is held in memory.
+    @discardableResult
+    private func prepareAnchorSnapshot(sha: String) -> Bool {
+        if hasAnchorSnapshot && anchorSHA == sha {
+            FileLogger.shared.info("KV session anchor hit for sha \(sha.prefix(12)) (\(anchorTokens.count) tokens, \(inMemorySnapshot ? "memory" : "disk"))")
+            return true
+        }
+        // A different SHA starts a new session; drop only the in-memory record
+        // (disk anchors for other SHAs remain addressable by their key).
+        anchorSHA = sha
+        anchorTokens = []
+        anchorBlobPath = nil
+        anchorMemoryData = nil
+        hasAnchorSnapshot = false
+        if inMemorySnapshot {
+            FileLogger.shared.info("KV session anchor miss for sha \(sha.prefix(12)) — will generate and save in memory")
+            return false
+        }
+        let key = anchorCacheKey(sha)
+        let metaPath = metadataPath(for: key)
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: metaPath)) else {
+            FileLogger.shared.info("KV session anchor miss for sha \(sha.prefix(12)) — will generate and save")
+            return false
+        }
+        guard let meta = PromptSnapshotSpec.decodeMetadata(data, expectedCacheKey: key),
+              meta.prefixSHA == nil || meta.prefixSHA == sha else {
+            FileLogger.shared.warn("KV session anchor metadata unusable for sha \(sha.prefix(12)); ignoring")
+            return false
+        }
+        guard let blobURL = validateBlob(meta, metadataPath: metaPath) else { return false }
+        anchorTokens = meta.tokens.map { llama_token($0) }
+        anchorBlobPath = blobURL.path
+        anchorMemoryData = nil
+        hasAnchorSnapshot = true
+        FileLogger.shared.info("KV session anchor hit for sha \(sha.prefix(12)) (\(anchorTokens.count) tokens, \(meta.blobBytes) bytes)")
+        return true
+    }
+
+    @discardableResult
+    private func saveAnchorSnapshot(_ tokens: [llama_token], sha: String) -> Bool {
+        guard !tokens.isEmpty else { return false }
+        if inMemorySnapshot {
+            guard let data = captureMemorySnapshot(tokens) else { return false }
+            anchorSHA = sha
+            anchorTokens = tokens
+            anchorMemoryData = data
+            anchorBlobPath = nil
+            hasAnchorSnapshot = true
+            FileLogger.shared.info("KV session anchor saved in memory (sha \(sha.prefix(12)), \(tokens.count) tokens, \(data.count) bytes)")
+            return true
+        }
+        let key = anchorCacheKey(sha)
+        guard let path = writeDiskSnapshot(tokens, cacheKey: key,
+                                           metadataPath: metadataPath(for: key),
+                                           prefixSHA: sha) else { return false }
+        anchorSHA = sha
+        anchorTokens = tokens
+        anchorMemoryData = nil
+        anchorBlobPath = path
+        hasAnchorSnapshot = true
+        FileLogger.shared.info("KV session anchor saved to disk (sha \(sha.prefix(12)), \(tokens.count) tokens)")
+        return true
+    }
+
+    /// Restores the best usable snapshot (automatic or the matching session
+    /// anchor) when `promptTokens` shares a reusable prefix, returning the
+    /// number of leading tokens now resident in the cache (so the caller decodes
+    /// only the suffix). Returns 0 (after clearing the cache) when nothing can
+    /// be applied.
     ///
     /// Every `llama_memory_clear` in this file passes `data: false`: it resets
     /// the cell metadata but skips zeroing the buffers (~39 ms for the 2 GiB
@@ -1911,66 +2149,131 @@ final class LlamaInference: @unchecked Sendable {
     /// from the `rs_z` cell, which the graph zeroes itself (b11557
     /// llama-memory-recurrent.cpp find_slot, llama-graph.cpp build_rs).
     private func restorePromptSnapshot(for promptTokens: [llama_token],
-                                       memory: OpaquePointer) -> Int {
+                                       memory: OpaquePointer,
+                                       anchorSHAForRequest: String?) -> Int {
         loadPersistedPromptSnapshotIfNeeded()
-        guard hasSnapshot, let blobPath = snapshotBlobPath, !snapshotTokens.isEmpty else {
+
+        struct Candidate {
+            let kind: String
+            let tokens: [llama_token]
+            let memory: Data?
+            let blobPath: String?
+            let sha: String?
+        }
+        var candidates: [Candidate] = []
+        if hasSnapshot, !snapshotTokens.isEmpty {
+            candidates.append(Candidate(kind: "automatic", tokens: snapshotTokens,
+                                        memory: snapshotMemoryData, blobPath: snapshotBlobPath,
+                                        sha: nil))
+        }
+        if let sha = anchorSHAForRequest, hasAnchorSnapshot, anchorSHA == sha,
+           !anchorTokens.isEmpty {
+            candidates.append(Candidate(kind: "anchor", tokens: anchorTokens,
+                                        memory: anchorMemoryData, blobPath: anchorBlobPath,
+                                        sha: sha))
+        }
+        guard !candidates.isEmpty else {
             llama_memory_clear(memory, false)
             FileLogger.shared.info("KV snapshot unusable — no snapshot to restore (prompt \(promptTokens.count)); full decode")
             return 0
         }
-        // Longest common token prefix of the snapshot and the new prompt.
-        let maxLCP = min(snapshotTokens.count, promptTokens.count)
-        var lcp = 0
-        while lcp < maxLCP && snapshotTokens[lcp] == promptTokens[lcp] { lcp += 1 }
-        let restorable: Int
-        if supportsPartialCacheReuse {
-            // Dense caches support seq_rm, so a snapshot longer than the new
-            // prompt (e.g. an end-of-session screenshot repeated as a new
-            // session's opening prompt) can be trimmed after loading.
-            guard let r = ReuseSurvival.denseSnapshotRestorablePrefix(
-                lcp: lcp,
-                snapshotCount: snapshotTokens.count,
-                promptCount: promptTokens.count) else {
-                llama_memory_clear(memory, false)
-                FileLogger.shared.info("KV snapshot unusable — \(ReuseSurvival.snapshotMissDescription(lcp: lcp, snapshotCount: snapshotTokens.count, promptCount: promptTokens.count)); full decode")
-                return 0
+
+        var best: (candidate: Candidate, restorable: Int)? = nil
+        var bestMiss: (candidate: Candidate, lcp: Int)? = nil
+        for candidate in candidates {
+            let maxLCP = min(candidate.tokens.count, promptTokens.count)
+            var lcp = 0
+            while lcp < maxLCP && candidate.tokens[lcp] == promptTokens[lcp] { lcp += 1 }
+            let restorable: Int?
+            if supportsPartialCacheReuse {
+                // Dense caches support seq_rm, so a snapshot longer than the new
+                // prompt (e.g. an end-of-session screenshot repeated as a new
+                // session's opening prompt) can be trimmed after loading.
+                restorable = ReuseSurvival.denseSnapshotRestorablePrefix(
+                    lcp: lcp,
+                    snapshotCount: candidate.tokens.count,
+                    promptCount: promptTokens.count)
+            } else {
+                // Hybrid/recurrent: one indivisible state blob, whole only.
+                // Require the new prompt to contain it entirely AND leave >= 1
+                // token to decode for fresh logits.
+                restorable = ReuseSurvival.snapshotRestorablePrefix(
+                    lcp: lcp,
+                    snapshotCount: candidate.tokens.count,
+                    promptCount: promptTokens.count)
             }
-            restorable = r
-        } else {
-            // Hybrid/recurrent: one indivisible state blob, whole only. Require
-            // the new prompt to contain it entirely AND leave >= 1 token to
-            // decode for fresh logits.
-            guard let r = ReuseSurvival.snapshotRestorablePrefix(
-                lcp: lcp,
-                snapshotCount: snapshotTokens.count,
-                promptCount: promptTokens.count) else {
-                llama_memory_clear(memory, false)
-                FileLogger.shared.info("KV snapshot unusable — \(ReuseSurvival.snapshotMissDescription(lcp: lcp, snapshotCount: snapshotTokens.count, promptCount: promptTokens.count)); full decode")
-                return 0
+            if let r = restorable, r > 0 {
+                if best == nil || r > best!.restorable {
+                    best = (candidate: candidate, restorable: r)
+                }
+            } else if bestMiss == nil || lcp > bestMiss!.lcp {
+                bestMiss = (candidate: candidate, lcp: lcp)
             }
-            restorable = r
         }
-        // Start from a clean cache, then load the saved prompt state into seq 0.
-        llama_memory_clear(memory, false)
-        var loaded = [llama_token](repeating: 0, count: snapshotTokens.count)
-        var nOut = 0
-        let nread = llama_state_seq_load_file(context, blobPath, 0,
-                                              &loaded, snapshotTokens.count, &nOut)
-        guard nread > 0, nOut == snapshotTokens.count else {
-            FileLogger.shared.warn("KV snapshot load failed (nread \(nread), nOut \(nOut)); full decode")
+        guard let chosen = best else {
             llama_memory_clear(memory, false)
-            // The blob is unreadable; remove the pair so it is not retried.
-            discardPromptSnapshot()
+            if let miss = bestMiss {
+                let desc = ReuseSurvival.snapshotMissDescription(
+                    lcp: miss.lcp, snapshotCount: miss.candidate.tokens.count,
+                    promptCount: promptTokens.count)
+                FileLogger.shared.info("KV snapshot unusable — \(desc) [\(miss.candidate.kind)]; full decode")
+            } else {
+                FileLogger.shared.info("KV snapshot unusable — no snapshot to restore (prompt \(promptTokens.count)); full decode")
+            }
             return 0
         }
-        if supportsPartialCacheReuse, restorable < snapshotTokens.count {
+
+        let candidate = chosen.candidate
+        let restorable = chosen.restorable
+        // Start from a clean cache, then load the saved prompt state into seq 0.
+        llama_memory_clear(memory, false)
+        if let data = candidate.memory {
+            let nread = data.withUnsafeBytes { raw -> Int in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return llama_state_seq_set_data(context, base, data.count, 0)
+            }
+            guard nread > 0 else {
+                FileLogger.shared.warn("KV \(candidate.kind) memory snapshot load failed (nread \(nread)); full decode")
+                llama_memory_clear(memory, false)
+                if candidate.kind == "anchor" {
+                    discardAnchorSnapshot(removeDisk: false)
+                } else {
+                    snapshotMemoryData = nil
+                    hasSnapshot = false
+                    snapshotTokens = []
+                }
+                return 0
+            }
+        } else if let blobPath = candidate.blobPath {
+            var loaded = [llama_token](repeating: 0, count: candidate.tokens.count)
+            var nOut = 0
+            let nread = llama_state_seq_load_file(context, blobPath, 0,
+                                                  &loaded, candidate.tokens.count, &nOut)
+            guard nread > 0, nOut == candidate.tokens.count else {
+                FileLogger.shared.warn("KV snapshot load failed (nread \(nread), nOut \(nOut)); full decode")
+                llama_memory_clear(memory, false)
+                if candidate.kind == "anchor", let sha = candidate.sha {
+                    removeSnapshotFiles(cacheKey: anchorCacheKey(sha), blobPath: blobPath)
+                    discardAnchorSnapshot(removeDisk: false)
+                } else {
+                    discardPromptSnapshot()
+                }
+                return 0
+            }
+        } else {
+            llama_memory_clear(memory, false)
+            FileLogger.shared.warn("KV snapshot has no storage payload; full decode")
+            return 0
+        }
+        if supportsPartialCacheReuse, restorable < candidate.tokens.count {
             guard llama_memory_seq_rm(memory, 0, llama_pos(restorable), -1) else {
-                FileLogger.shared.warn("KV snapshot prefix trim failed at \(restorable)/\(snapshotTokens.count); full decode")
+                FileLogger.shared.warn("KV snapshot prefix trim failed at \(restorable)/\(candidate.tokens.count); full decode")
                 llama_memory_clear(memory, false)
                 return 0
             }
         }
-        FileLogger.shared.debug("KV snapshot restored (\(restorable) tokens, prompt \(promptTokens.count)); decoding \(promptTokens.count - restorable) new")
+        let anchorNote = candidate.sha.map { ", sha \($0.prefix(12))" } ?? ""
+        FileLogger.shared.debug("KV snapshot restored (\(restorable) tokens, prompt \(promptTokens.count), \(candidate.kind)\(anchorNote)); decoding \(promptTokens.count - restorable) new")
         return restorable
     }
 
@@ -1983,6 +2286,60 @@ final class LlamaInference: @unchecked Sendable {
     func persistPromptSnapshotIfNeeded() {
         guard supportsPartialCacheReuse, contextValid, !cachedTokenIds.isEmpty else { return }
         savePromptSnapshot(cachedTokenIds)
+    }
+
+    /// Explicit Save State action: persist the live sequence state to disk under
+    /// the manual key. Always disk-backed (even when automatic snapshots use
+    /// RAM) and never consulted automatically at launch.
+    @discardableResult
+    func saveManualSnapshot() -> Bool {
+        guard contextValid, !cachedTokenIds.isEmpty else {
+            FileLogger.shared.warn("manual snapshot save skipped — no live prompt state to save")
+            return false
+        }
+        guard let path = writeDiskSnapshot(cachedTokenIds,
+                                           cacheKey: manualSnapshotKey,
+                                           metadataPath: metadataPath(for: manualSnapshotKey),
+                                           prefixSHA: nil) else {
+            return false
+        }
+        FileLogger.shared.info("manual snapshot saved (\(cachedTokenIds.count) tokens, \(path))")
+        return true
+    }
+
+    /// Explicit Load Saved State action: restore the manual disk snapshot into
+    /// the current context. Never called at engine init, so a relaunch always
+    /// waits for the user to tap Load.
+    @discardableResult
+    func loadManualSnapshot() -> Bool {
+        guard contextValid else {
+            FileLogger.shared.warn("manual snapshot load failed — no valid context")
+            return false
+        }
+        let metaPath = metadataPath(for: manualSnapshotKey)
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: metaPath)),
+              let meta = PromptSnapshotSpec.decodeMetadata(data, expectedCacheKey: manualSnapshotKey) else {
+            FileLogger.shared.info("manual snapshot load — no saved state found")
+            return false
+        }
+        guard let blobURL = validateBlob(meta, metadataPath: metaPath) else { return false }
+        guard let memory = llama_get_memory(context) else { return false }
+        llama_memory_clear(memory, false)
+        let count = meta.tokens.count
+        var loaded = [llama_token](repeating: 0, count: count)
+        var nOut = 0
+        let nread = llama_state_seq_load_file(context, blobURL.path, 0, &loaded, count, &nOut)
+        guard nread > 0, nOut == count else {
+            FileLogger.shared.warn("manual snapshot load failed (nread \(nread), nOut \(nOut))")
+            llama_memory_clear(memory, false)
+            return false
+        }
+        cachedTokenCount = count
+        cachedTokenIds = loaded
+        draftResidentTokens = []
+        draftPromptBoundaryH = [:]
+        FileLogger.shared.info("manual snapshot loaded (\(count) tokens, \(meta.blobBytes) bytes) — cache active")
+        return true
     }
 
     /// Token length of the prompt's "stable prefix" — everything up to (but not
@@ -2037,6 +2394,7 @@ final class LlamaInference: @unchecked Sendable {
                   maxTokens: Int,
                   params: SamplingParams,
                   recreateDueAfterGeneration: Bool = false,
+                  sessionAnchor: SessionAnchorRequest? = nil,
                   onToken: ((String) -> Bool)? = nil) throws -> GenerationResult {
         var retriesSoFar = 0
         // Count what the caller has already been handed, so a retry can never
@@ -2053,6 +2411,7 @@ final class LlamaInference: @unchecked Sendable {
                 return try generateOnce(prompt: prompt, maxTokens: maxTokens,
                                         params: params,
                                         recreateDueAfterGeneration: recreateDueAfterGeneration,
+                                        sessionAnchor: sessionAnchor,
                                         onToken: countedOnToken)
             } catch {
                 guard DecodeRetry.shouldRetry(isDecodeFailure: Self.isRecoverableDecodeFailure(error),
@@ -2072,6 +2431,7 @@ final class LlamaInference: @unchecked Sendable {
                   maxTokens: Int,
                   params: SamplingParams,
                   recreateDueAfterGeneration: Bool,
+                  sessionAnchor: SessionAnchorRequest? = nil,
                   onToken: ((String) -> Bool)? = nil) throws -> GenerationResult {
 
         // A prior recreateContext() may have failed and left no live context.
@@ -2099,6 +2459,37 @@ final class LlamaInference: @unchecked Sendable {
                                                        contextSize: contextSize) {
             FileLogger.shared.warn("generate: refusing prompt — \(headroomMessage)")
             throw InferenceError.contextTooFull(headroomMessage)
+        }
+
+        // --- Session prefix anchor (system prompt + skills block) -------------
+        // pi/opencode send the reusable system prompt/skills block on the first
+        // request of a conversation. Its token SHA keys an anchor snapshot of
+        // that leading prefix; later requests with the same SHA can restore it
+        // even when the live cache was cleared or a new session/compaction
+        // replaced the conversation history.
+        var anchorPrefixLen = 0
+        var anchorRequestSHA: String? = nil
+        var anchorNeedsSave = false
+        var anchorIsFirstRequest = false
+        if let request = sessionAnchor {
+            let maxLCP = min(request.prefixTokens.count, promptTokens.count)
+            var lcp = 0
+            while lcp < maxLCP && request.prefixTokens[lcp] == promptTokens[lcp] { lcp += 1 }
+            if lcp == request.prefixTokens.count, lcp > 0, lcp < promptTokens.count {
+                anchorPrefixLen = lcp
+                anchorRequestSHA = request.sha
+                anchorIsFirstRequest = request.firstRequest
+                let hadAnchor = prepareAnchorSnapshot(sha: request.sha)
+                anchorNeedsSave = !hadAnchor
+                if request.firstRequest {
+                    FileLogger.shared.info("first request session prefix detected (sha \(request.sha.prefix(12)), \(lcp) prefix tokens, prompt \(promptTokens.count))")
+                }
+                if anchorNeedsSave {
+                    FileLogger.shared.info("KV session anchor will be generated and saved (sha \(request.sha.prefix(12)), \(lcp) tokens)")
+                }
+            } else {
+                FileLogger.shared.debug("session anchor ignored — prefix mismatch at token \(lcp) (anchor \(request.prefixTokens.count), prompt \(promptTokens.count))")
+            }
         }
 
         // --- KV cache prefix reuse --------------------------------------------
@@ -2143,14 +2534,17 @@ final class LlamaInference: @unchecked Sendable {
                     didReuseLiveCache = true
                     FileLogger.shared.debug("KV live cache reused fully (hybrid, \(reuseLen) tokens, prompt \(promptTokens.count))")
                 } else {
-                    reuseLen = restorePromptSnapshot(for: promptTokens, memory: memory)
+                    reuseLen = restorePromptSnapshot(for: promptTokens, memory: memory,
+                                                     anchorSHAForRequest: anchorRequestSHA)
                 }
-            } else if !liveCacheHasTokens, hasSnapshot {
+            } else if !liveCacheHasTokens,
+                      hasSnapshot || (anchorRequestSHA != nil && hasAnchorSnapshot) {
                 // Dense model on a fresh context (just recreated): the KV cache is
-                // empty but the on-disk prompt snapshot survived, so restore it
-                // instead of re-decoding the whole prompt. Falls through to the
-                // empty-cache clear below if the snapshot can't be applied.
-                reuseLen = restorePromptSnapshot(for: promptTokens, memory: memory)
+                // empty but the persisted/in-memory prompt snapshot survived, so
+                // restore it instead of re-decoding the whole prompt. Falls
+                // through to the empty-cache clear below if nothing applies.
+                reuseLen = restorePromptSnapshot(for: promptTokens, memory: memory,
+                                                 anchorSHAForRequest: anchorRequestSHA)
                 if reuseLen > 0 {
                     FileLogger.shared.debug("KV snapshot restored after recreate (\(reuseLen) tokens, prompt \(promptTokens.count))")
                 }
@@ -2176,8 +2570,16 @@ final class LlamaInference: @unchecked Sendable {
                 if lcp >= promptTokens.count { lcp = promptTokens.count - 1 }
 
                 if lcp <= 0 {
-                    llama_memory_clear(memory, false)
-                    FileLogger.shared.debug("KV cache cleared (no shared prefix; last cached \(cachedTokenIds.count), live \(liveCount))")
+                    let fallbackReuse = (hasSnapshot || (anchorRequestSHA != nil && hasAnchorSnapshot))
+                        ? restorePromptSnapshot(for: promptTokens, memory: memory,
+                                                anchorSHAForRequest: anchorRequestSHA)
+                        : 0
+                    if fallbackReuse > 0 {
+                        reuseLen = fallbackReuse
+                    } else {
+                        llama_memory_clear(memory, false)
+                        FileLogger.shared.debug("KV cache cleared (no shared prefix; last cached \(cachedTokenIds.count), live \(liveCount))")
+                    }
                 } else if llama_memory_seq_rm(memory, 0, llama_pos(lcp), -1) {
                     // Drop the diverging suffix [lcp, end) and any rows beyond the
                     // tracked prefix, even on a full reuse (no-op then). Dense
@@ -2199,6 +2601,24 @@ final class LlamaInference: @unchecked Sendable {
             }
         } else {
             FileLogger.shared.warn("llama_get_memory returned nil — KV cache NOT cleared")
+        }
+
+        // The session anchor is missing but the reused cache already covers
+        // its prefix. Rewind to the anchor boundary so the save below captures
+        // exactly the system/skills prefix state: dense caches trim with
+        // seq_rm; hybrid caches are indivisible and must clear/re-decode.
+        if anchorNeedsSave, anchorPrefixLen > 0, reuseLen >= anchorPrefixLen {
+            if supportsPartialCacheReuse,
+               let memory = llama_get_memory(context),
+               llama_memory_seq_rm(memory, 0, llama_pos(anchorPrefixLen), -1) {
+                reuseLen = anchorPrefixLen
+            } else {
+                if let memory = llama_get_memory(context) {
+                    llama_memory_clear(memory, false)
+                }
+                reuseLen = 0
+                didReuseLiveCache = false
+            }
         }
 
         // Build the sampler chain. Order mirrors llama.cpp's default pipeline:
@@ -2370,9 +2790,8 @@ final class LlamaInference: @unchecked Sendable {
         }
 
         // Decodes the token range [lo, hi) in n_batch-sized chunks. Throws (after
-        // recovery) on a decode failure. Generation always decodes through to
-        // `total`, so this is split into two phases only to land a snapshot
-        // boundary at `stableLen` — never affecting what the model finally sees.
+        // recovery) on a decode failure. The prompt is split only at snapshot
+        // save boundaries below — never affecting what the model finally sees.
         func decodeRange(_ lo: Int, _ hi: Int) throws {
             var off = lo
             while off < hi {
@@ -2448,39 +2867,53 @@ final class LlamaInference: @unchecked Sendable {
             if mirrorPrompt && hi > lo { boundaryH[hi] = draftPrefillH }
         }
 
-        if !supportsPartialCacheReuse {
-            // Hybrid/recurrent model: the snapshot can only be restored whole, so
-            // it must EXCLUDE the trailing generation primer (the assistant turn
-            // the chat template appends, e.g. "<|im_start|>assistant\n<think>…").
-            // The next turn replaces that primer with the real assistant message,
-            // so a snapshot that includes it is never a prefix of the next prompt
-            // (its last few tokens always diverge) and is thus useless. Snapshot
-            // the stable prefix instead, BEFORE generation advances the state.
-            //
-            // The write is large (~664–897 MB / ~1.2 s per turn on device), so it
-            // only runs when the snapshot is actually needed: a recreate is due
-            // after this generation, or the live cache was not a prefix (so the
-            // snapshot is the active reuse path). A normal live-cache turn skips
-            // it; the previous blob stays on disk as the fallback.
-            if saveSnapshotBoundary {
-                // A whole-prompt snapshot can never be restored: see
-                // `PromptBoundary.snapshotBoundary`. Holding the last token back
-                // costs one decode right here and keeps a multi-thousand-token
-                // prefix reusable next turn instead of a full 65 s re-prefill.
-                try decodeRange(reuseLen, stableSnapshotLen)
-                if stableSnapshotLen > 0 {
-                    savePromptSnapshot(Array(promptTokens[0..<stableSnapshotLen]))
-                }
-                try decodeRange(stableSnapshotLen, total)
-            } else {
-                // No snapshot to write at the boundary, so a split would only add
-                // another llama_decode (a full weight pass over the tail) for the
-                // primer tokens. Decode the delta in one batch instead.
-                try decodeRange(reuseLen, total)
-                FileLogger.shared.debug("KV snapshot save skipped (live cache reused, no recreate due)")
+        // Prompt-decode save boundaries. Two optional saves land mid-prefill:
+        // the session anchor (system/skills prefix) the first time its SHA is
+        // seen, and the hybrid stable-prefix automatic snapshot (below, which
+        // must exclude the trailing generation primer so the next turn can
+        // restore it whole). Decode up to each boundary so each state is
+        // captured at the exact token position; always finish through `total`.
+        var boundaries: [Int] = []
+        let saveAnchorAt: Int? = (anchorNeedsSave && anchorRequestSHA != nil && anchorPrefixLen > 0)
+            ? anchorPrefixLen : nil
+        if let b = saveAnchorAt, b >= reuseLen, b <= total { boundaries.append(b) }
+        let saveAutoAt: Int? = (!supportsPartialCacheReuse && saveSnapshotBoundary && stableSnapshotLen > 0)
+            ? stableSnapshotLen : nil
+        if let b = saveAutoAt, b >= reuseLen, b <= total { boundaries.append(b) }
+        boundaries = Array(Set(boundaries)).sorted()
+
+        var cursor = reuseLen
+        var anchorSaved = false
+        var autoSnapshotSaved = false
+        for boundary in boundaries {
+            if boundary > cursor {
+                try decodeRange(cursor, boundary)
+                cursor = boundary
             }
-        } else {
-            try decodeRange(reuseLen, total)
+            if let b = saveAnchorAt, boundary == b, !anchorSaved,
+               let sha = anchorRequestSHA {
+                if saveAnchorSnapshot(Array(promptTokens[0..<b]), sha: sha) {
+                    anchorSaved = true
+                    if anchorIsFirstRequest {
+                        FileLogger.shared.info("first request session anchor saved (sha \(sha.prefix(12)), \(b) tokens, \(inMemorySnapshot ? "memory" : "disk"))")
+                    }
+                } else {
+                    FileLogger.shared.warn("KV session anchor save failed (sha \(sha.prefix(12)), \(b) tokens)")
+                }
+            }
+            if let b = saveAutoAt, boundary == b, !autoSnapshotSaved {
+                savePromptSnapshot(Array(promptTokens[0..<b]))
+                autoSnapshotSaved = true
+            }
+        }
+        if cursor < total {
+            try decodeRange(cursor, total)
+        }
+        if !supportsPartialCacheReuse && !saveSnapshotBoundary {
+            // No snapshot to write at the boundary, so a split would only add
+            // another llama_decode (a full weight pass over the tail) for the
+            // primer tokens. Decode the delta in one batch instead.
+            FileLogger.shared.debug("KV snapshot save skipped (live cache reused, no recreate due)")
         }
         if mirrorPrompt && draftHoldsPrompt {
             draftResidentTokens = promptTokens

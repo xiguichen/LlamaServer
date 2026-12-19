@@ -30,6 +30,7 @@ final class ServerLaunchStateTests: XCTestCase {
             useExpertPrefetch: false,
             useFullExpertBank: true,
             useLargePrefillBatch: true,
+            useInMemorySnapshot: true,
             kvCacheType: "q4_0",
             longContextYarn: true,
             selectedModelName: "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
@@ -48,6 +49,7 @@ final class ServerLaunchStateTests: XCTestCase {
             useExpertPrefetch: true,
             useFullExpertBank: true,
             useLargePrefillBatch: true,
+            useInMemorySnapshot: true,
             kvCacheType: "q4_0",
             longContextYarn: true,
             selectedModelName: "model.gguf",
@@ -58,7 +60,8 @@ final class ServerLaunchStateTests: XCTestCase {
             yarnLongContext: state.longContextYarn, useMtp: state.useMtp,
             deviceExpertCache: state.useDeviceExpertCache, expertPrefetch: state.useExpertPrefetch,
             fullExpertBank: state.useFullExpertBank,
-            largePrefillBatch: state.useLargePrefillBatch)
+            largePrefillBatch: state.useLargePrefillBatch,
+            inMemorySnapshot: state.useInMemorySnapshot)
         ServerLaunchStateStore.save(state, to: defaults)
         let restored = ServerLaunchStateStore.load(from: defaults)
         let after = EngineConfigSpec.cacheKey(
@@ -66,7 +69,8 @@ final class ServerLaunchStateTests: XCTestCase {
             yarnLongContext: restored.longContextYarn, useMtp: restored.useMtp,
             deviceExpertCache: restored.useDeviceExpertCache, expertPrefetch: restored.useExpertPrefetch,
             fullExpertBank: restored.useFullExpertBank,
-            largePrefillBatch: restored.useLargePrefillBatch)
+            largePrefillBatch: restored.useLargePrefillBatch,
+            inMemorySnapshot: restored.useInMemorySnapshot)
         XCTAssertEqual(before, after,
                        "persisted snapshot lookup must use the same cache key after app restart")
     }
@@ -113,5 +117,6 @@ final class ServerLaunchStateTests: XCTestCase {
         XCTAssertTrue(restored.wasRunning)
         XCTAssertFalse(restored.useFullExpertBank)
         XCTAssertFalse(restored.useLargePrefillBatch)
+        XCTAssertFalse(restored.useInMemorySnapshot)
     }
 }

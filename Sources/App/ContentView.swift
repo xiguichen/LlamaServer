@@ -150,6 +150,9 @@ struct ContentView: View {
             Toggle("Large prefill batch (MoE, 2048, device cache only)", isOn: $viewModel.useLargePrefillBatch)
                 .disabled(viewModel.isRunning || viewModel.isBusy)
                 .font(.caption)
+            Toggle("Keep automatic snapshots in memory", isOn: $viewModel.useInMemorySnapshot)
+                .disabled(viewModel.isRunning || viewModel.isBusy)
+                .font(.caption)
             Picker("KV cache", selection: $viewModel.kvCacheType) {
                 ForEach(KVCacheType.allCases, id: \.rawValue) { type in
                     Text(type.rawValue).tag(type.rawValue)
@@ -162,7 +165,7 @@ struct ContentView: View {
         } header: {
             Text("Server")
         } footer: {
-            Text("Context is capped to fit this device's memory and the model's trained window. q8_0/q4_0 shrink the KV cache (far more tokens per byte — q4_0 ≈ 3.6x — for a tiny quality cost). \"Long context\" lifts the trained-window cap with YaRN RoPE scaling (factor derived from the context: ×4 at 128K, ×8 at 256K); leave it off for models already trained at the target — e.g. Qwen4-35B-A3B is native 1M, so 256K needs no YaRN. \"Device expert cache\" keeps a streamed MoE's experts in a Metal bank instead of CPU slots and reads ahead the next layer's predicted experts — experimental, measure it before trusting it. \"Full expert bank\" lifts that bank's 32-slot cap so it uses all leftover memory after the context (off = measured 32-slot cap; device cache only). \"Large prefill batch\" trades part of that leftover memory for a 2,048-token compute micro-batch (2048/1024/512 fallback, device cache only; experimental, measure it).")
+            Text("Context is capped to fit this device's memory and the model's trained window. q8_0/q4_0 shrink the KV cache (far more tokens per byte — q4_0 ≈ 3.6x — for a tiny quality cost). \"Long context\" lifts the trained-window cap with YaRN RoPE scaling (factor derived from the context: ×4 at 128K, ×8 at 256K); leave it off for models already trained at the target — e.g. Qwen4-35B-A3B is native 1M, so 256K needs no YaRN. \"Device expert cache\" keeps a streamed MoE's experts in a Metal bank instead of CPU slots and reads ahead the next layer's predicted experts — experimental, measure it before trusting it. \"Full expert bank\" lifts that bank's 32-slot cap so it uses all leftover memory after the context (off = measured 32-slot cap; device cache only). \"Large prefill batch\" trades part of that leftover memory for a 2,048-token compute micro-batch (2048/1024/512 fallback, device cache only; experimental, measure it). \"Keep automatic snapshots in memory\" avoids repeated disk writes for per-turn/checkpoint prompt snapshots (they are lost on relaunch and reserve memory in the context plan); off keeps automatic snapshots on disk. Manual Save State snapshots always go to disk.")
         }
     }
 
@@ -202,6 +205,11 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
             }
             .disabled(viewModel.isBusy)
+            Button { viewModel.loadSavedSnapshot() } label: {
+                Label("Load Saved Snapshot", systemImage: "square.and.arrow.up")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(viewModel.isBusy || viewModel.selectedModel == nil)
             if let message = viewModel.savedStateMessage {
                 Text(message)
                     .font(.caption)
@@ -210,7 +218,7 @@ struct ContentView: View {
         } header: {
             Text("Status")
         } footer: {
-            Text("Save State stores the selected model, server settings and whether the server is running. On next launch that state is restored, and a server saved as running starts automatically. The engine's KV prompt snapshot is saved automatically as requests are served, keyed by the same model and settings.")
+            Text("Save State stores the selected model, server settings, whether the server is running, and a disk-backed snapshot of the current prompt state. On next launch the saved model/settings restore (and a server saved as running starts automatically), but the saved snapshot is NOT loaded automatically — tap Load Saved Snapshot to restore it. Automatic per-turn snapshots use memory or disk per the toggle above; Save State snapshots always use disk.")
         }
     }
 

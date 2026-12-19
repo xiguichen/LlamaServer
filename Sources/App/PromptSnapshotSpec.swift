@@ -21,6 +21,15 @@ enum PromptSnapshotSpec {
         let blobFileName: String
         let blobBytes: Int64
         let tokens: [Int32]
+        /// SHA-256 of the tokenized system/skills prefix for a session anchor.
+        /// nil for the ordinary per-engine automatic/manual snapshots.
+        let prefixSHA: String?
+        /// Optional format marker for a blob stored as a raw
+        /// `llama_state_seq_get_data` payload instead of a
+        /// `llama_state_seq_save_file` file with its own header. Disk saves
+        /// currently always use the file format and leave this nil; in-memory
+        /// automatic snapshots are never persisted with metadata.
+        let rawState: Bool?
     }
 
     /// Stable, process-independent identifier for an engine configuration.
@@ -50,6 +59,15 @@ enum PromptSnapshotSpec {
         return fileName.hasSuffix(".meta") || fileName.hasSuffix(".bin")
     }
 
+    /// True when an artifact belongs to the given config identifier (and not a
+    /// different config, session anchor, or manual snapshot sharing the dir).
+    static func belongsToIdentifier(_ fileName: String, identifier: String) -> Bool {
+        guard isArtifact(fileName) else { return false }
+        let meta = metadataFileName(identifier: identifier)
+        if fileName == meta { return true }
+        return fileName.hasPrefix("\(artifactPrefix)\(identifier)-")
+    }
+
     static func isSafeBlobFileName(_ fileName: String) -> Bool {
         guard isArtifact(fileName), fileName.hasSuffix(".bin") else { return false }
         guard !fileName.contains("/"), !fileName.contains("\\"), !fileName.contains("..") else {
@@ -61,7 +79,9 @@ enum PromptSnapshotSpec {
     static func encodeMetadata(cacheKey: String,
                                blobFileName: String,
                                blobBytes: Int64,
-                               tokens: [Int32]) -> Data? {
+                               tokens: [Int32],
+                               prefixSHA: String? = nil,
+                               rawState: Bool = false) -> Data? {
         guard isSafeBlobFileName(blobFileName), blobBytes > 0, !tokens.isEmpty else {
             return nil
         }
@@ -71,7 +91,9 @@ enum PromptSnapshotSpec {
                                            cacheKey: cacheKey,
                                            blobFileName: blobFileName,
                                            blobBytes: blobBytes,
-                                           tokens: tokens))
+                                           tokens: tokens,
+                                           prefixSHA: prefixSHA,
+                                           rawState: rawState ? true : nil))
     }
 
     static func decodeMetadata(_ data: Data, expectedCacheKey: String) -> Metadata? {
@@ -88,9 +110,16 @@ enum PromptSnapshotSpec {
 
     /// Files to remove when keeping only the current metadata + blob. Anything
     /// matching the artifact naming is ours, including orphaned versioned blobs
-    /// left by a crashed save.
-    static func staleArtifactNames(existing: [String], keeping: Set<String>) -> [String] {
-        existing.filter { isArtifact($0) && !keeping.contains($0) }
+    /// left by a crashed save. When `identifier` is supplied, only artifacts
+    /// belonging to that one cache key are considered, so automatic snapshots,
+    /// session anchors, and manual saved states can share the directory.
+    static func staleArtifactNames(existing: [String], keeping: Set<String>,
+                                   identifier: String? = nil) -> [String] {
+        existing.filter { name in
+            guard isArtifact(name), !keeping.contains(name) else { return false }
+            guard let identifier = identifier else { return true }
+            return belongsToIdentifier(name, identifier: identifier)
+        }
     }
 
     /// Mid-prefill checkpoints: save at most every `interval` decoded tokens,

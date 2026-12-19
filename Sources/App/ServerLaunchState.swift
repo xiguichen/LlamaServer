@@ -17,6 +17,7 @@ struct ServerLaunchState: Codable, Equatable {
     var useExpertPrefetch: Bool
     var useFullExpertBank: Bool
     var useLargePrefillBatch: Bool
+    var useInMemorySnapshot: Bool
     var kvCacheType: String
     var longContextYarn: Bool
     var selectedModelName: String?
@@ -26,6 +27,7 @@ struct ServerLaunchState: Codable, Equatable {
         case port, contextSize, useMtp, useDeviceExpertCache, useExpertPrefetch
         case useFullExpertBank
         case useLargePrefillBatch
+        case useInMemorySnapshot
         case kvCacheType, longContextYarn, selectedModelName, wasRunning
     }
 
@@ -36,6 +38,7 @@ struct ServerLaunchState: Codable, Equatable {
          useExpertPrefetch: Bool,
          useFullExpertBank: Bool = false,
          useLargePrefillBatch: Bool = false,
+         useInMemorySnapshot: Bool = false,
          kvCacheType: String,
          longContextYarn: Bool,
          selectedModelName: String?,
@@ -47,6 +50,7 @@ struct ServerLaunchState: Codable, Equatable {
         self.useExpertPrefetch = useExpertPrefetch
         self.useFullExpertBank = useFullExpertBank
         self.useLargePrefillBatch = useLargePrefillBatch
+        self.useInMemorySnapshot = useInMemorySnapshot
         self.kvCacheType = kvCacheType
         self.longContextYarn = longContextYarn
         self.selectedModelName = selectedModelName
@@ -65,6 +69,7 @@ struct ServerLaunchState: Codable, Equatable {
         useExpertPrefetch = try c.decode(Bool.self, forKey: .useExpertPrefetch)
         useFullExpertBank = try c.decodeIfPresent(Bool.self, forKey: .useFullExpertBank) ?? false
         useLargePrefillBatch = try c.decodeIfPresent(Bool.self, forKey: .useLargePrefillBatch) ?? false
+        useInMemorySnapshot = try c.decodeIfPresent(Bool.self, forKey: .useInMemorySnapshot) ?? false
         kvCacheType = try c.decode(String.self, forKey: .kvCacheType)
         longContextYarn = try c.decode(Bool.self, forKey: .longContextYarn)
         selectedModelName = try c.decodeIfPresent(String.self, forKey: .selectedModelName)
@@ -79,6 +84,7 @@ struct ServerLaunchState: Codable, Equatable {
         useExpertPrefetch: true,
         useFullExpertBank: false,
         useLargePrefillBatch: false,
+        useInMemorySnapshot: false,
         kvCacheType: "q8_0",
         longContextYarn: false,
         selectedModelName: nil,

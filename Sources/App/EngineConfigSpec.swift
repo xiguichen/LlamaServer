@@ -24,14 +24,23 @@ enum EngineConfigSpec {
                          deviceExpertCache: Bool,
                          expertPrefetch: Bool,
                          fullExpertBank: Bool = false,
-                         largePrefillBatch: Bool = false) -> String {
+                         largePrefillBatch: Bool = false,
+                         inMemorySnapshot: Bool = false) -> String {
         // The full-bank flag is appended only when enabled so the default key
         // stays byte-identical to earlier builds and still finds their
         // persisted KV prompt snapshot after an upgrade. The large-prefill-batch
         // flag follows the same rule.
         let key = "\(modelPath)|\(contextSize)|\(kvCacheType)|\(yarnLongContext)|\(useMtp)|\(deviceExpertCache)|\(expertPrefetch)"
         let withBank = fullExpertBank ? key + "|fullExpertBank" : key
-        return largePrefillBatch ? withBank + "|largePrefillBatch" : withBank
+        let withLarge = largePrefillBatch ? withBank + "|largePrefillBatch" : withBank
+        return inMemorySnapshot ? withLarge + "|inMemorySnapshot" : withLarge
+    }
+
+    /// Cache key for a manually saved prompt snapshot. Manual saves always
+    /// live on disk and are only loaded by the explicit UI action; automatic
+    /// saves use a different key/directory and never overwrite this one.
+    static func manualSnapshotKey(_ promptSnapshotKey: String) -> String {
+        "\(promptSnapshotKey)|manual"
     }
 
     /// Cache key for the persisted KV prompt snapshot.
@@ -57,6 +66,7 @@ enum EngineConfigSpec {
                       kvCacheType: kvCacheType, yarnLongContext: yarnLongContext,
                       useMtp: useMtp, deviceExpertCache: deviceExpertCache,
                       expertPrefetch: expertPrefetch, fullExpertBank: fullExpertBank,
-                      largePrefillBatch: largePrefillBatch)
+                      largePrefillBatch: largePrefillBatch,
+                      inMemorySnapshot: false)
     }
 }

@@ -86,8 +86,12 @@ final class LlamaHTTPServer {
     /// not appear until the user changes the context size (which reloads the
     /// model and restarts the listener), leaving the server unreachable.
     private var bonjourService: NetService?
-    /// Serializes access to the (non-thread-safe) llama context.
-    private let inferenceQueue = DispatchQueue(label: "llama.inference.serial")
+    /// Serializes access to the (non-thread-safe) llama context. Shared across
+    /// server instances so restarting the listener or saving/loading a manual
+    /// snapshot from the UI can never race an in-flight request on another
+    /// instance's queue.
+    static let sharedInferenceQueue = DispatchQueue(label: "llama.inference.serial")
+    private let inferenceQueue = LlamaHTTPServer.sharedInferenceQueue
     /// Counting + cadence for the periodic llama_context recreate (flushes
     /// accumulated GPU/allocator state). The recreate itself runs OFF the
     /// response path — see `runPendingRecreate`.
@@ -834,6 +838,9 @@ final class LlamaHTTPServer {
                                              toolChoice: body.tool_choice, format: wireFormat)
                 let basePrompt = self.inference.formatPrompt(messages: msgs, format: wireFormat)
                 let prompt = self.applyThinkingSwitch(prompt: basePrompt, enabled: body.thinkingEnabled)
+                let anchor = self.sessionAnchor(renderedMessages: msgs,
+                                                originalMessages: body.messages,
+                                                wireFormat: wireFormat)
                 FileLogger.shared.info("streaming #\(currentRequest): prompt built (\(prompt.count) chars), starting generation")
                 FileLogger.shared.debug("streaming #\(currentRequest): thinking=\(body.thinkingEnabled)")
                 if FileLogger.shared.logPromptContent {
@@ -842,7 +849,8 @@ final class LlamaHTTPServer {
                 let genResult = try self.inference.generate(prompt: prompt,
                                                 maxTokens: maxTokens,
                                                 params: samplingParams,
-                                                recreateDueAfterGeneration: self.recreateTracker.recreateDueAfterNextGeneration) { text in
+                                                recreateDueAfterGeneration: self.recreateTracker.recreateDueAfterNextGeneration,
+                                                sessionAnchor: anchor) { text in
                     generatedTokens += 1
                     let now = CFAbsoluteTimeGetCurrent()
                     if now - lastTokenTime >= 10 {
@@ -1148,13 +1156,17 @@ final class LlamaHTTPServer {
                                              toolChoice: body.tool_choice, format: wireFormat)
                 let basePrompt = inference.formatPrompt(messages: msgs, format: wireFormat)
                 let prompt = applyThinkingSwitch(prompt: basePrompt, enabled: body.thinkingEnabled)
+                let anchor = sessionAnchor(renderedMessages: msgs,
+                                           originalMessages: body.messages,
+                                           wireFormat: wireFormat)
                 if FileLogger.shared.logPromptContent {
                     FileLogger.shared.verbose("chat request #\(currentRequest): FULL PROMPT >>>\n\(prompt)\n<<<")
                 }
                 result = try inference.generate(prompt: prompt,
                                                 maxTokens: maxTokens,
                                                 params: samplingParams,
-                                                recreateDueAfterGeneration: recreateTracker.recreateDueAfterNextGeneration)
+                                                recreateDueAfterGeneration: recreateTracker.recreateDueAfterNextGeneration,
+                                                sessionAnchor: anchor)
             } catch {
                 failure = error
             }
@@ -1275,6 +1287,29 @@ final class LlamaHTTPServer {
     /// block to fill in. The decision is the pure, tested `ThinkingSwitch`.
     private func applyThinkingSwitch(prompt: String, enabled: Bool) -> String {
         ThinkingSwitch.apply(to: prompt, thinkingEnabled: enabled)
+    }
+
+    /// Builds the session-prefix anchor descriptor for a chat request. Must run
+    /// on the serial inference queue because it formats/tokenizes through the
+    /// engine. The prefix is taken from `renderedMessages` (after ToolPrompt
+    /// injects the tool schema block) so its token IDs are the exact leading
+    /// prefix of the generated prompt; first-request detection uses the
+    /// client's original messages so an injected block cannot masquerade as a
+    /// pi/opencode first message.
+    private func sessionAnchor(renderedMessages: [ChatMessage],
+                               originalMessages: [ChatMessage],
+                               wireFormat: ToolWireFormat) -> LlamaInference.SessionAnchorRequest? {
+        guard !PromptSessionSpec.leadingSystemMessages(originalMessages).isEmpty else { return nil }
+        let leading = PromptSessionSpec.leadingSystemMessages(renderedMessages)
+        guard !leading.isEmpty,
+              let tokens = inference.sessionPrefixTokens(leadingSystemMessages: leading,
+                                                         format: wireFormat),
+              !tokens.isEmpty else { return nil }
+        let sha = PromptSessionSpec.prefixSHA256(tokens: tokens.map { Int32($0) })
+        return LlamaInference.SessionAnchorRequest(
+            sha: sha,
+            prefixTokens: tokens,
+            firstRequest: PromptSessionSpec.isFirstRequest(originalMessages))
     }
 
 

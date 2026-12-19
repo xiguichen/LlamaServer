@@ -204,6 +204,14 @@ clamping. On the 8,053,063,680 B budget:
 The constants are rounded up from the measurements above and are KV-type
 agnostic: the batch, not the KV type, dominates the workspace.
 
+When automatic prompt snapshots use RAM (`useInMemorySnapshot`), `contextPlan`
+adds `KVCacheSpec.inMemorySnapshotBytesPerToken(targetKvBytesPerToken:)` to the
+per-token charge: one target-KV-sized serialized state plus ~25% for the session
+prefix anchor. The effective per-token divisor is
+`chargedBytesPerToken + snapshotBytesPerToken`, so the KV cache and the RAM
+snapshot cannot spend the same bytes. The reserve is a conservative planning
+figure, not a measured snapshot size; disk mode adds zero.
+
 ### When readings are taken
 
 `LlamaInference.init` takes a conservative reading at init (for the file-size

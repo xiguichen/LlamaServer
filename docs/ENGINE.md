@@ -28,28 +28,69 @@ detail in `AGENTS.md`.
   `savePromptSnapshot` → `llama_state_seq_save_file`) and decodes only the
   suffix. This is real reuse:
   `KV snapshot restored (48337 tokens, prompt 48450); decoding 113 new`.
-- The snapshot now lives under Application Support (`PromptSnapshots/`), keyed
-  by `EngineConfigSpec.promptSnapshotKey` (model file name + settings, not the
-  sandbox-absolute path, which can change when iOS moves the app container)
-  through the deterministic FNV-1a identifier in `PromptSnapshotSpec`. A
-  metadata sidecar stores the exact token IDs, blob file name, and blob size;
-  blob names are versioned and metadata is written atomically, so a crash
-  mid-save never pairs old tokens with a new blob. `LlamaInference` loads one
-  legacy absolute-path-keyed snapshot once for migration after an upgrade, then
-  rewrites it under the stable key on the next save. It loads the metadata at
-  init: a same-config reload (app restart, or a context-invalid rebuild)
-  restores the previous prefix instead of cold-prefilling it again. A
-  model/settings change keys a different file (and `ServerViewModel` passes
-  `preservePromptSnapshot: false` to `unload`), deleting incompatible snapshots;
-  saving prunes stale artifacts. Across app restarts, `ServerLaunchState`
-  restores the model/settings only from the last explicit **Save State** tap
-  (and auto-starts if saved while running), keeping the snapshot key matched
-  to the persisted state.
+- Automatic snapshots live under Application Support (`PromptSnapshots/`),
+  keyed by `EngineConfigSpec.promptSnapshotKey` (model file name + settings,
+  not the sandbox-absolute path, which can change when iOS moves the app
+  container) through the deterministic FNV-1a identifier in
+  `PromptSnapshotSpec`. A metadata sidecar stores the exact token IDs, blob file
+  name, and blob size; blob names are versioned and metadata is written
+  atomically, so a crash mid-save never pairs old tokens with a new blob.
+  `LlamaInference` loads one legacy absolute-path-keyed snapshot once for
+  migration after an upgrade, then rewrites it under the stable key on the next
+  save. In disk mode it loads the metadata at init: a same-config reload (app
+  restart, or a context-invalid rebuild) restores the previous prefix instead
+  of cold-prefilling it again. A model/settings change keys a different file
+  (and `ServerViewModel` passes `preservePromptSnapshot: false` to `unload`),
+  deleting incompatible automatic snapshots; saving prunes stale artifacts
+  scoped by identifier. Across app restarts, `ServerLaunchState` restores the
+  model/settings and `useInMemorySnapshot` only from the last explicit **Save
+  State** tap (and auto-starts if saved while running), keeping the snapshot
+  key matched to the persisted state.
+- Automatic storage is selected by the UI **Keep automatic snapshots in
+  memory** toggle (`useInMemorySnapshot`, persisted with Save State). Disk
+  (default) writes versioned blobs via `llama_state_seq_save_file`; memory
+  keeps the raw `llama_state_seq_get_data` payload in RAM and restores it with
+  `llama_state_seq_set_data`, avoiding per-turn/checkpoint disk I/O. Memory
+  mode skips loading persisted automatic snapshots at init and reserves
+  `KVCacheSpec.inMemorySnapshotBytesPerToken` (the target KV per token plus
+  ~25% for the session-anchor share) in `contextPlan`, so the KV context never
+  plans against bytes the snapshot also needs. Toggling the mode changes the
+  engine cache key and reloads the engine, but preserves existing disk
+  snapshots so toggling back to disk can restore them; memory snapshots do not
+  survive a relaunch.
+- Manual **Save State** snapshots are always disk-backed under
+  `EngineConfigSpec.manualSnapshotKey` (`<promptSnapshotKey>|manual`) and are
+  never loaded at engine init. After a relaunch the user must tap **Load Saved
+  Snapshot**, which restores that blob into the active context
+  (`loadManualSnapshot()`). Automatic, session-anchor, and manual snapshots
+  share the directory, but cleanup is scoped by `PromptSnapshotSpec.identifier`
+  so one cache key cannot delete another's artifacts.
+- **Session prefix anchors** (pi/opencode): a request is recognized as a first
+  message when its original messages start with contiguous `system` turns and
+  contain no `assistant`/`tool` turn (`PromptSessionSpec.isFirstRequest`); bare
+  completions or continuations are not first requests. The leading system
+  messages — including the tool schema block injected by `ToolPrompt.inject`
+  and any skills text — are rendered with `addGenerationPrompt: false` and
+  tokenized into the exact leading token prefix; its SHA-256
+  (`PromptSessionSpec.prefixSHA256`) keys the anchor
+  (`anchorCacheKey(configKey:prefixSHA:)`). The first request (and any later
+  request whose matching SHA has no anchor yet) saves a snapshot at that exact
+  token boundary during prefill (`saveAnchorSnapshot`); later requests with the
+  same SHA look it up (`prepareAnchorSnapshot`) and restore it when the live
+  cache cannot satisfy the prompt, falling back to the automatic snapshot or a
+  full decode. Anchors follow the same memory/disk toggle and log first-request
+  detection, anchor hit/miss, and save events at INFO.
+- **TODO (deferred): `/compact`.** Handle `/compact` specially when it is
+  implemented: it is a mid-conversation prefix replacement, not a new
+  pi/opencode first request, and must not overwrite or be misclassified as a
+  session anchor. No `/compact` handling exists yet.
 - Dense caches persist their live prefix too: besides the capture before
   `recreateContext()`, `persistPromptSnapshotIfNeeded()` runs through the same
-  serial inference queue on Save State, backgrounding, server stop, and a
-  same-config `unload(preservePromptSnapshot: true)`. On the fresh context it
-  restores the blob and trims it to the shared token prefix with `seq_rm`
+  serial inference queue on backgrounding, server stop, and a same-config
+  `unload(preservePromptSnapshot: true)` in disk mode (a terminal unload in
+  memory mode skips the lost RAM copy). On the fresh context it restores the
+  blob and trims it to
+  the shared token prefix with `seq_rm`
   (`ReuseSurvival.denseSnapshotRestorablePrefix`), leaving one prompt token to
   decode for fresh logits. On a hybrid/recurrent cache the restore remains
   whole-state-only, so a snapshot that is longer than the new prompt (or whose

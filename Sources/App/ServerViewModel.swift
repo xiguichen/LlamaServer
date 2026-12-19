@@ -110,6 +110,10 @@ final class ServerViewModel: ObservableObject {
     /// compute reserve is taken from the bank budget (a static elastic split).
     /// Off keeps the measured 1,024/512 tiers.
     @Published var useLargePrefillBatch: Bool = false
+    /// Keep automatic (per-turn / checkpoint) prompt snapshots in RAM instead
+    /// of writing them to disk. Explicit Save State snapshots always go to disk;
+    /// this only removes the high-frequency automatic writes.
+    @Published var useInMemorySnapshot: Bool = false
 
     /// KV-cache element type (raw `KVCacheType` value for picker bindings):
     /// `f16` = full precision; `q8_0`/`q4_0` quantize the cache for far less
@@ -140,9 +144,13 @@ final class ServerViewModel: ObservableObject {
     /// owned; also passed into freshly loaded engines on a detached task.
     private var appIsActive = true
     private var lifecycleObservers: [NSObjectProtocol] = []
-    /// Feedback line shown under the Save State button after an explicit save.
+    /// Feedback line shown under the Save State / Load Saved Snapshot buttons
+    /// after an explicit action.
     @Published private(set) var savedStateMessage: String?
     private var resumeServerOnAppear = false
+    /// Set when Load Saved Snapshot is tapped before a model is loaded; the
+    /// explicit start path runs the disk restore once the context exists.
+    private var pendingManualSnapshotLoad = false
 
     init() {
         // Restore the state the user explicitly saved before, including the
@@ -156,6 +164,7 @@ final class ServerViewModel: ObservableObject {
         useExpertPrefetch = launch.useExpertPrefetch
         useFullExpertBank = launch.useFullExpertBank
         useLargePrefillBatch = launch.useLargePrefillBatch
+        useInMemorySnapshot = launch.useInMemorySnapshot
         kvCacheType = launch.kvCacheType
         longContextYarn = launch.longContextYarn
         // Forward the downloader's changes so views observing this VM refresh.
@@ -210,8 +219,10 @@ final class ServerViewModel: ObservableObject {
     }
 
     /// Explicit Save State button: persist the selected model, server settings,
-    /// and whether the server is currently running. Changes are not saved
-    /// automatically; relaunch restores only the last explicitly saved state.
+    /// whether the server is currently running, and a manual KV snapshot of the
+    /// live prompt state. Manual snapshots are ALWAYS written to disk (even when
+    /// automatic snapshots use RAM) and are only restored by the explicit Load
+    /// Saved Snapshot button after a relaunch.
     func saveState() {
         let wasRunning = isRunning
         let state = ServerLaunchState(
@@ -222,19 +233,74 @@ final class ServerViewModel: ObservableObject {
             useExpertPrefetch: useExpertPrefetch,
             useFullExpertBank: useFullExpertBank,
             useLargePrefillBatch: useLargePrefillBatch,
+            useInMemorySnapshot: useInMemorySnapshot,
             kvCacheType: kvCacheType,
             longContextYarn: longContextYarn,
             selectedModelName: selectedModel?.name,
             wasRunning: wasRunning)
         ServerLaunchStateStore.save(state)
-        // A dense model keeps its reusable prefix only in RAM until persisted;
-        // save it now so the next app launch can reuse it. Hybrid models have
-        // already written their snapshot during generation.
-        httpServer?.persistPromptSnapshot()
-        savedStateMessage = wasRunning
+        let modelName = selectedModel?.name ?? "none"
+        let stateOnlyMessage = wasRunning
             ? "State saved — server will resume on next launch."
             : "State saved — model and settings will restore on next launch."
-        log("Saved server state (model \(selectedModel?.name ?? "none"), server \(wasRunning ? "running" : "stopped"))")
+        guard let engine = inference else {
+            savedStateMessage = stateOnlyMessage
+            log("Saved server state (model \(modelName), server \(wasRunning ? "running" : "stopped")); no engine loaded for a manual snapshot")
+            return
+        }
+        savedStateMessage = "Saving state and manual snapshot…"
+        LlamaHTTPServer.sharedInferenceQueue.async { [weak self] in
+            let saved = engine.saveManualSnapshot()
+            guard let self else { return }
+            Task { @MainActor in
+                if saved {
+                    self.savedStateMessage = "State and snapshot saved to disk. After relaunch, tap Load Saved Snapshot to restore the snapshot."
+                    self.log("Saved server state and manual snapshot to disk (model \(modelName), server \(wasRunning ? "running" : "stopped"))")
+                } else {
+                    self.savedStateMessage = stateOnlyMessage + " No live prompt snapshot was available to save."
+                    self.log("Saved server state (model \(modelName), server \(wasRunning ? "running" : "stopped")); manual snapshot skipped — no live prompt state")
+                }
+            }
+        }
+    }
+
+    /// Explicit Load Saved Snapshot button: restore the disk-backed manual
+    /// snapshot into the active context. Never runs automatically at launch.
+    func loadSavedSnapshot() {
+        guard let engine = inference else {
+            guard let model = selectedModel else {
+                savedStateMessage = "Select the saved model before loading its snapshot."
+                log("Load saved snapshot skipped — no model selected")
+                return
+            }
+            guard !isBusy else { return }
+            pendingManualSnapshotLoad = true
+            savedStateMessage = "Starting \(model.name) to load the saved snapshot…"
+            log("Starting server to load the saved snapshot for \(model.name)")
+            start()
+            return
+        }
+        let modelName = selectedModel?.name ?? engine.modelName
+        savedStateMessage = "Loading saved snapshot…"
+        LlamaHTTPServer.sharedInferenceQueue.async { [weak self] in
+            let loaded = engine.loadManualSnapshot()
+            guard let self else { return }
+            Task { @MainActor in
+                if loaded {
+                    self.savedStateMessage = "Saved snapshot loaded into the active context."
+                    self.log("Loaded manual snapshot from disk (\(modelName))")
+                } else {
+                    self.savedStateMessage = "No saved snapshot found for this model/settings."
+                    self.log("Load saved snapshot failed or absent (\(modelName))")
+                }
+            }
+        }
+    }
+
+    private func runPendingManualSnapshotLoadIfNeeded() {
+        guard pendingManualSnapshotLoad else { return }
+        pendingManualSnapshotLoad = false
+        loadSavedSnapshot()
     }
 
     private func setAppActive(_ active: Bool) {
@@ -389,6 +455,7 @@ final class ServerViewModel: ObservableObject {
         let expertPrefetch = self.useExpertPrefetch
         let fullExpertBank = self.useFullExpertBank
         let largePrefillBatch = self.useLargePrefillBatch
+        let inMemorySnapshot = self.useInMemorySnapshot
         let initiallyPaused = !appIsActive
         // Cache identity must include EVERY setting baked into the engine at
         // construction — omitting one (as `useMtp` was) makes that toggle
@@ -399,8 +466,21 @@ final class ServerViewModel: ObservableObject {
                                                  deviceExpertCache: deviceExpertCache,
                                                  expertPrefetch: expertPrefetch,
                                                  fullExpertBank: fullExpertBank,
-                                                 largePrefillBatch: largePrefillBatch)
-        let reloadPreservesSnapshot = (loadedModelKey == modelKey)
+                                                 largePrefillBatch: largePrefillBatch,
+                                                 inMemorySnapshot: inMemorySnapshot)
+        // Toggling only the automatic snapshot storage (memory vs disk) changes
+        // the engine cache key (so the engine reloads) but NOT the persisted
+        // snapshot key: keep the existing disk snapshot/anchors intact so
+        // toggling back to disk can still restore them.
+        let diskSnapshotConfigKey = EngineConfigSpec.cacheKey(
+            modelPath: modelPath, contextSize: ctxSize, kvCacheType: kvCache.rawValue,
+            yarnLongContext: yarnLongContext, useMtp: useMtp,
+            deviceExpertCache: deviceExpertCache, expertPrefetch: expertPrefetch,
+            fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch,
+            inMemorySnapshot: false)
+        let reloadPreservesSnapshot = loadedModelKey == modelKey ||
+            loadedModelKey == diskSnapshotConfigKey ||
+            loadedModelKey == diskSnapshotConfigKey + "|inMemorySnapshot"
 
         status = .loadingModel
         ipAddress = NetworkInfo.wifiIPv4Address()
@@ -443,6 +523,7 @@ final class ServerViewModel: ObservableObject {
                             UIApplication.shared.isIdleTimerDisabled = true
                             self.log("HTTP server listening on port \(portValue2).")
                             if let url = self.serverURL { self.log("Reachable at \(url)") }
+                            self.runPendingManualSnapshotLoadIfNeeded()
                         }
                     } catch {
                         await MainActor.run {
@@ -482,7 +563,7 @@ final class ServerViewModel: ObservableObject {
             }
             do {
                 let engineStart = Date()
-                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch, fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch)
+                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch, fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch, inMemorySnapshot: inMemorySnapshot)
                 engine.setPaused(initiallyPaused)
                 let engineSeconds = Date().timeIntervalSince(engineStart)
                 let server = LlamaHTTPServer(inference: engine)
@@ -528,6 +609,7 @@ final class ServerViewModel: ObservableObject {
                     }
                     self.log("Model loaded (context \(effectiveCtx), build \(openAISystemFingerprint)). HTTP server listening on port \(portValue).")
                     if let url = self.serverURL { self.log("Reachable at \(url)") }
+                    self.runPendingManualSnapshotLoadIfNeeded()
                 }
             } catch {
                 await MainActor.run {
@@ -537,6 +619,7 @@ final class ServerViewModel: ObservableObject {
                     self.inference = nil
                     self.httpServer = nil
                     self.loadedModelKey = nil
+                    self.pendingManualSnapshotLoad = false
                 }
             }
         }

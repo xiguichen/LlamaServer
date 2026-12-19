@@ -67,6 +67,33 @@ final class PromptSnapshotSpecTests: XCTestCase {
         XCTAssertFalse(stale.contains("llamaserver.log"))
     }
 
+    func testStaleCleanupCanBeScopedToOneCacheKey() {
+        let autoID = PromptSnapshotSpec.identifier(for: "cfg")
+        let anchorID = PromptSnapshotSpec.identifier(for: "cfg|anchor|sha")
+        let autoMeta = PromptSnapshotSpec.metadataFileName(identifier: autoID)
+        let autoBlob = PromptSnapshotSpec.blobFileName(identifier: autoID, nonce: "a")
+        let anchorMeta = PromptSnapshotSpec.metadataFileName(identifier: anchorID)
+        let anchorBlob = PromptSnapshotSpec.blobFileName(identifier: anchorID, nonce: "b")
+        let existing = [autoMeta, autoBlob, anchorMeta, anchorBlob]
+        let stale = PromptSnapshotSpec.staleArtifactNames(existing: existing,
+                                                          keeping: [autoMeta, autoBlob],
+                                                          identifier: autoID)
+        XCTAssertTrue(stale.isEmpty, "cleaning one cache key must not delete session anchors or manual saves")
+        XCTAssertTrue(PromptSnapshotSpec.belongsToIdentifier(autoBlob, identifier: autoID))
+        XCTAssertFalse(PromptSnapshotSpec.belongsToIdentifier(anchorBlob, identifier: autoID))
+        XCTAssertFalse(PromptSnapshotSpec.belongsToIdentifier("unrelated.bin", identifier: autoID))
+    }
+
+    func testMetadataCarriesPrefixSHAAndRawState() {
+        let blob = PromptSnapshotSpec.blobFileName(identifier: "0123456789abcdef", nonce: "abc")
+        let data = PromptSnapshotSpec.encodeMetadata(cacheKey: "cfg", blobFileName: blob,
+                                                     blobBytes: 4096, tokens: [1, 2],
+                                                     prefixSHA: "deadbeef", rawState: true)!
+        let decoded = PromptSnapshotSpec.decodeMetadata(data, expectedCacheKey: "cfg")
+        XCTAssertEqual(decoded?.prefixSHA, "deadbeef")
+        XCTAssertEqual(decoded?.rawState, true)
+    }
+
     func testCheckpointCadence() {
         XCTAssertTrue(PromptSnapshotSpec.checkpointDue(decoded: 16384, lastCheckpoint: 0,
                                                        interval: 16384))

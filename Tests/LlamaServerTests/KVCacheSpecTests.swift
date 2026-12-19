@@ -270,6 +270,25 @@ final class KVCacheSpecTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(plan.memoryCap, 262_144)
     }
 
+    func testInMemorySnapshotReserveIsChargedToTheContextPlan() {
+        XCTAssertEqual(KVCacheSpec.inMemorySnapshotBytesPerToken(targetKvBytesPerToken: 4096),
+                       5120, "a serialized state plus the anchor share (~25%)")
+        XCTAssertEqual(KVCacheSpec.inMemorySnapshotBytesPerToken(targetKvBytesPerToken: 0), 0)
+        let plain = KVCacheSpec.contextPlan(
+            budgetBytes: 8_053_063_680, modelBytes: systemModelBytes,
+            chargedBytesPerToken: 10_368,
+            desiredContext: 262_144, useMtp: true)
+        let memory = KVCacheSpec.contextPlan(
+            budgetBytes: 8_053_063_680, modelBytes: systemModelBytes,
+            chargedBytesPerToken: 10_368,
+            desiredContext: 262_144, useMtp: true,
+            snapshotBytesPerToken: 5120)
+        XCTAssertEqual(plain.snapshotBytesPerToken, 0)
+        XCTAssertEqual(memory.snapshotBytesPerToken, 5120)
+        XCTAssertLessThan(memory.contextSize, plain.contextSize,
+                          "in-memory snapshots must share the budget with the KV cache")
+    }
+
     func testContextPlanClampsQ8MTPBelowTheMeasuredJetsamContext() {
         // q8_0 + MTP at 262,144 (build 2287162) was killed by jetsam even
         // with a single LlamaServer process: 325,112 pages resident, only

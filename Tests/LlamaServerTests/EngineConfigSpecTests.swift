@@ -17,13 +17,15 @@ final class EngineConfigSpecTests: XCTestCase {
                      prefetch: Bool = true,
                      fullBank: Bool = false,
                      largeBatch: Bool = false,
+                     inMemorySnapshot: Bool = false,
                      path: String = "m.gguf") -> String {
         EngineConfigSpec.cacheKey(modelPath: path, contextSize: ctx,
                                   kvCacheType: kv, yarnLongContext: yarn, useMtp: mtp,
                                   deviceExpertCache: deviceCache,
                                   expertPrefetch: prefetch,
                                   fullExpertBank: fullBank,
-                                  largePrefillBatch: largeBatch)
+                                  largePrefillBatch: largeBatch,
+                                  inMemorySnapshot: inMemorySnapshot)
     }
 
     func testTogglingMtpChangesCacheKey() {
@@ -50,6 +52,8 @@ final class EngineConfigSpecTests: XCTestCase {
                        "full expert bank must be part of the key, else the toggle is ignored on restart")
         XCTAssertFalse(base == key(false, largeBatch: true),
                        "large prefill batch must be part of the key, else the toggle is ignored on restart")
+        XCTAssertFalse(base == key(false, inMemorySnapshot: true),
+                       "in-memory snapshot mode must be part of the key, else the toggle is ignored on restart")
     }
 
     func testDefaultKeyStaysStableForExistingSnapshots() {
@@ -58,6 +62,19 @@ final class EngineConfigSpecTests: XCTestCase {
         XCTAssertEqual(key(false),
                        "m.gguf|131072|q8_0|true|false|false|true",
                        "default cache key format must stay compatible with earlier builds")
+    }
+
+    func testManualSnapshotKeyIsSeparateFromAutomaticKeys() {
+        let automatic = EngineConfigSpec.promptSnapshotKey(
+            modelName: "m.gguf", contextSize: 131072, kvCacheType: "q8_0",
+            yarnLongContext: true, useMtp: false, deviceExpertCache: false,
+            expertPrefetch: true)
+        let manual = EngineConfigSpec.manualSnapshotKey(automatic)
+        XCTAssertEqual(manual, automatic + "|manual")
+        XCTAssertNotEqual(manual, automatic)
+        // The automatic prompt key stays independent of the RAM/disk toggle so
+        // a manual disk snapshot found before or after toggling shares a key.
+        XCTAssertEqual(automatic, "m.gguf|131072|q8_0|true|false|false|true")
     }
 
     func testModelPathStaysKeyPrefix() {
