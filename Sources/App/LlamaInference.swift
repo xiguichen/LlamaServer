@@ -299,7 +299,7 @@ final class LlamaInference: @unchecked Sendable {
         }
     }
 
-    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, fullExpertBank: Bool = false) throws {
+    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, fullExpertBank: Bool = false, largePrefillBatch: Bool = false) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
         self.promptSnapshotKey = EngineConfigSpec.cacheKey(
@@ -308,7 +308,8 @@ final class LlamaInference: @unchecked Sendable {
             yarnLongContext: requestedYarnLongContext, useMtp: useMtp,
             deviceExpertCache: deviceExpertCache,
             expertPrefetch: useExpertPrefetch,
-            fullExpertBank: fullExpertBank)
+            fullExpertBank: fullExpertBank,
+            largePrefillBatch: largePrefillBatch)
         // Backend init is idempotent across instances within a process. Timed
         // because on a cold app launch this one-time Metal device setup can
         // dominate startup (observed ~6.7s before the first model load).
@@ -686,6 +687,10 @@ final class LlamaInference: @unchecked Sendable {
         // and falls back to 512 — which leaves ~0.8 GiB more for KV — before it
         // clamps. This is what keeps the measured q8_0+MTP 252,416 OOM below
         // the line while leaving the working q4_0+MTP 262,144 alone.
+        // A 2,048-token prefill micro-batch only helps the device cache path:
+        // with CPU slots the micro-batch stays 1, so the larger compute reserve
+        // would be held back for no gain.
+        let useLargeBatch = largePrefillBatch && deviceExpertCache
         let modelBytes = Int(llama_model_size(loadedModel))
         // A model larger than physical RAM cannot be held resident, but a MoE
         // model can still run: its routed experts stay mapped and are read on
@@ -721,7 +726,8 @@ final class LlamaInference: @unchecked Sendable {
             modelBytes: planModelBytes,
             chargedBytesPerToken: chargedBytesPerToken,
             desiredContext: effective,
-            useMtp: useMtp)
+            useMtp: useMtp,
+            largePrefillBatch: useLargeBatch)
         var plannedExpertSlots = 0
         var plannedExpertPrefetch = false
         var plannedExpertPrefetchCap = 0
@@ -748,7 +754,8 @@ final class LlamaInference: @unchecked Sendable {
                     chargedBytesPerToken: chargedBytesPerToken,
                     desiredContext: effective,
                     useMtp: useMtp,
-                    extraReserveBytes: cache.reserveBytes)
+                    extraReserveBytes: cache.reserveBytes,
+                    largePrefillBatch: useLargeBatch)
                 if deviceExpertCache {
                     // The same budget, spent on the device bank instead of CPU
                     // slots: the fork's MoE cache uploads the selected experts

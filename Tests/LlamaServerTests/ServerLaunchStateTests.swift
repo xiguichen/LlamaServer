@@ -29,6 +29,7 @@ final class ServerLaunchStateTests: XCTestCase {
             useDeviceExpertCache: true,
             useExpertPrefetch: false,
             useFullExpertBank: true,
+            useLargePrefillBatch: true,
             kvCacheType: "q4_0",
             longContextYarn: true,
             selectedModelName: "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
@@ -46,6 +47,7 @@ final class ServerLaunchStateTests: XCTestCase {
             useDeviceExpertCache: true,
             useExpertPrefetch: true,
             useFullExpertBank: true,
+            useLargePrefillBatch: true,
             kvCacheType: "q4_0",
             longContextYarn: true,
             selectedModelName: "model.gguf",
@@ -55,14 +57,16 @@ final class ServerLaunchStateTests: XCTestCase {
             modelPath: modelPath, contextSize: Int(state.contextSize)!, kvCacheType: state.kvCacheType,
             yarnLongContext: state.longContextYarn, useMtp: state.useMtp,
             deviceExpertCache: state.useDeviceExpertCache, expertPrefetch: state.useExpertPrefetch,
-            fullExpertBank: state.useFullExpertBank)
+            fullExpertBank: state.useFullExpertBank,
+            largePrefillBatch: state.useLargePrefillBatch)
         ServerLaunchStateStore.save(state, to: defaults)
         let restored = ServerLaunchStateStore.load(from: defaults)
         let after = EngineConfigSpec.cacheKey(
             modelPath: modelPath, contextSize: Int(restored.contextSize)!, kvCacheType: restored.kvCacheType,
             yarnLongContext: restored.longContextYarn, useMtp: restored.useMtp,
             deviceExpertCache: restored.useDeviceExpertCache, expertPrefetch: restored.useExpertPrefetch,
-            fullExpertBank: restored.useFullExpertBank)
+            fullExpertBank: restored.useFullExpertBank,
+            largePrefillBatch: restored.useLargePrefillBatch)
         XCTAssertEqual(before, after,
                        "persisted snapshot lookup must use the same cache key after app restart")
     }
@@ -83,5 +87,6 @@ final class ServerLaunchStateTests: XCTestCase {
         XCTAssertEqual(restored.selectedModelName, "model.gguf")
         XCTAssertTrue(restored.wasRunning)
         XCTAssertFalse(restored.useFullExpertBank)
+        XCTAssertFalse(restored.useLargePrefillBatch)
     }
 }

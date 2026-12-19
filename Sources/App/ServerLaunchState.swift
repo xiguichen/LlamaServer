@@ -15,6 +15,7 @@ struct ServerLaunchState: Codable, Equatable {
     var useDeviceExpertCache: Bool
     var useExpertPrefetch: Bool
     var useFullExpertBank: Bool
+    var useLargePrefillBatch: Bool
     var kvCacheType: String
     var longContextYarn: Bool
     var selectedModelName: String?
@@ -23,6 +24,7 @@ struct ServerLaunchState: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case port, contextSize, useMtp, useDeviceExpertCache, useExpertPrefetch
         case useFullExpertBank
+        case useLargePrefillBatch
         case kvCacheType, longContextYarn, selectedModelName, wasRunning
     }
 
@@ -32,6 +34,7 @@ struct ServerLaunchState: Codable, Equatable {
          useDeviceExpertCache: Bool,
          useExpertPrefetch: Bool,
          useFullExpertBank: Bool = false,
+         useLargePrefillBatch: Bool = false,
          kvCacheType: String,
          longContextYarn: Bool,
          selectedModelName: String?,
@@ -42,14 +45,16 @@ struct ServerLaunchState: Codable, Equatable {
         self.useDeviceExpertCache = useDeviceExpertCache
         self.useExpertPrefetch = useExpertPrefetch
         self.useFullExpertBank = useFullExpertBank
+        self.useLargePrefillBatch = useLargePrefillBatch
         self.kvCacheType = kvCacheType
         self.longContextYarn = longContextYarn
         self.selectedModelName = selectedModelName
         self.wasRunning = wasRunning
     }
 
-    /// Older saved states predate `useFullExpertBank`: decode it as off so an
-    /// existing Save State payload still restores instead of being discarded.
+    /// Older saved states predate `useFullExpertBank` and
+    /// `useLargePrefillBatch`: decode each as off so an existing Save State
+    /// payload still restores instead of being discarded.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         port = try c.decode(String.self, forKey: .port)
@@ -58,6 +63,7 @@ struct ServerLaunchState: Codable, Equatable {
         useDeviceExpertCache = try c.decode(Bool.self, forKey: .useDeviceExpertCache)
         useExpertPrefetch = try c.decode(Bool.self, forKey: .useExpertPrefetch)
         useFullExpertBank = try c.decodeIfPresent(Bool.self, forKey: .useFullExpertBank) ?? false
+        useLargePrefillBatch = try c.decodeIfPresent(Bool.self, forKey: .useLargePrefillBatch) ?? false
         kvCacheType = try c.decode(String.self, forKey: .kvCacheType)
         longContextYarn = try c.decode(Bool.self, forKey: .longContextYarn)
         selectedModelName = try c.decodeIfPresent(String.self, forKey: .selectedModelName)
@@ -71,6 +77,7 @@ struct ServerLaunchState: Codable, Equatable {
         useDeviceExpertCache: false,
         useExpertPrefetch: true,
         useFullExpertBank: false,
+        useLargePrefillBatch: false,
         kvCacheType: "q8_0",
         longContextYarn: false,
         selectedModelName: nil,

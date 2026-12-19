@@ -105,6 +105,11 @@ final class ServerViewModel: ObservableObject {
     /// capping it at the measured 32 slots/layer. Opt-in, default off; only
     /// affects the device cache path (`useDeviceExpertCache`).
     @Published var useFullExpertBank: Bool = false
+    /// Opt-in 2,048-token prefill micro-batch tier. Larger ubatches amortize
+    /// each layer's expert reads over twice as many prompt tokens; the larger
+    /// compute reserve is taken from the bank budget (a static elastic split).
+    /// Off keeps the measured 1,024/512 tiers.
+    @Published var useLargePrefillBatch: Bool = false
 
     /// KV-cache element type (raw `KVCacheType` value for picker bindings):
     /// `f16` = full precision; `q8_0`/`q4_0` quantize the cache for far less
@@ -150,6 +155,7 @@ final class ServerViewModel: ObservableObject {
         useDeviceExpertCache = launch.useDeviceExpertCache
         useExpertPrefetch = launch.useExpertPrefetch
         useFullExpertBank = launch.useFullExpertBank
+        useLargePrefillBatch = launch.useLargePrefillBatch
         kvCacheType = launch.kvCacheType
         longContextYarn = launch.longContextYarn
         // Forward the downloader's changes so views observing this VM refresh.
@@ -215,6 +221,7 @@ final class ServerViewModel: ObservableObject {
             useDeviceExpertCache: useDeviceExpertCache,
             useExpertPrefetch: useExpertPrefetch,
             useFullExpertBank: useFullExpertBank,
+            useLargePrefillBatch: useLargePrefillBatch,
             kvCacheType: kvCacheType,
             longContextYarn: longContextYarn,
             selectedModelName: selectedModel?.name,
@@ -370,6 +377,7 @@ final class ServerViewModel: ObservableObject {
         let deviceExpertCache = self.useDeviceExpertCache
         let expertPrefetch = self.useExpertPrefetch
         let fullExpertBank = self.useFullExpertBank
+        let largePrefillBatch = self.useLargePrefillBatch
         let initiallyPaused = !appIsActive
         // Cache identity must include EVERY setting baked into the engine at
         // construction — omitting one (as `useMtp` was) makes that toggle
@@ -379,7 +387,8 @@ final class ServerViewModel: ObservableObject {
                                                  yarnLongContext: yarnLongContext, useMtp: useMtp,
                                                  deviceExpertCache: deviceExpertCache,
                                                  expertPrefetch: expertPrefetch,
-                                                 fullExpertBank: fullExpertBank)
+                                                 fullExpertBank: fullExpertBank,
+                                                 largePrefillBatch: largePrefillBatch)
         let reloadPreservesSnapshot = (loadedModelKey == modelKey)
 
         status = .loadingModel
@@ -462,7 +471,7 @@ final class ServerViewModel: ObservableObject {
             }
             do {
                 let engineStart = Date()
-                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch, fullExpertBank: fullExpertBank)
+                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch, fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch)
                 engine.setPaused(initiallyPaused)
                 let engineSeconds = Date().timeIntervalSince(engineStart)
                 let server = LlamaHTTPServer(inference: engine)

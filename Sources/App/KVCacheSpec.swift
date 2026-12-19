@@ -150,6 +150,11 @@ enum KVCacheSpec {
     /// pre-check bounds only a resident load.
     static let targetCompute512Bytes = 1_800 * 1024 * 1024
     static let targetCompute1024Bytes = 2_600 * 1024 * 1024
+    /// Opt-in large prefill micro-batch. Conservative linear extrapolation
+    /// of the measured 512/1,024 reserve (+800 MiB per 512 tokens): the
+    /// 132k device run will measure the actual scheduler buffers and this
+    /// can be tightened. At 132,214 tokens q4_0 the 32-slot bank still fits.
+    static let targetCompute2048Bytes = 4_400 * 1024 * 1024
     static let draftComputeBytes = 1_200 * 1024 * 1024
 
     /// Compute that must be held back from the **per-process** KV budget for
@@ -157,7 +162,8 @@ enum KVCacheSpec {
     /// adds its workspace even though draft generation itself decodes only 1-2
     /// rows.
     static func computeReserveBytes(batchSize: Int, useMtp: Bool) -> Int {
-        let target = batchSize >= 1024 ? targetCompute1024Bytes : targetCompute512Bytes
+        let target = batchSize >= 2048 ? targetCompute2048Bytes
+            : batchSize >= 1024 ? targetCompute1024Bytes : targetCompute512Bytes
         return target + (useMtp ? draftComputeBytes : 0)
     }
 
@@ -196,16 +202,20 @@ enum KVCacheSpec {
     /// and keeps the per-process reserve, which is already conservative.
     static let systemTargetCompute512Bytes = 1_600 * 1024 * 1024
     static let systemTargetCompute1024Bytes = 2_250 * 1024 * 1024
+    /// Opt-in 2,048-token prefill micro-batch, conservative linear
+    /// extrapolation of the measured 512/1,024 target buffers.
+    static let systemTargetCompute2048Bytes = 3_600 * 1024 * 1024
     static let systemDraftComputeBytes = 1_120 * 1024 * 1024
 
     /// Compute that counts against the system wired budget for `batchSize`.
     static func systemComputeBytes(batchSize: Int, useMtp: Bool) -> Int {
         if useMtp {
-            let target = batchSize >= 1024
-                ? systemTargetCompute1024Bytes : systemTargetCompute512Bytes
+            let target = batchSize >= 2048 ? systemTargetCompute2048Bytes
+                : batchSize >= 1024 ? systemTargetCompute1024Bytes : systemTargetCompute512Bytes
             return target + systemDraftComputeBytes
         }
-        return batchSize >= 1024 ? targetCompute1024Bytes : targetCompute512Bytes
+        return batchSize >= 2048 ? targetCompute2048Bytes
+            : batchSize >= 1024 ? targetCompute1024Bytes : targetCompute512Bytes
     }
 
     struct ContextPlan: Equatable {
@@ -249,9 +259,10 @@ enum KVCacheSpec {
                             chargedBytesPerToken: Int,
                             desiredContext: Int, useMtp: Bool,
                             wiredBudgetBytes: Int = systemWiredBudgetBytes,
-                            extraReserveBytes: Int = 0) -> ContextPlan {
+                            extraReserveBytes: Int = 0,
+                            largePrefillBatch: Bool = false) -> ContextPlan {
         let extra = max(0, extraReserveBytes)
-        let batches = [1024, 512]
+        let batches = largePrefillBatch ? [2048, 1024, 512] : [1024, 512]
         var fallback: ContextPlan?
         for batch in batches {
             let reserve = computeReserveBytes(batchSize: batch, useMtp: useMtp)

@@ -147,6 +147,9 @@ struct ContentView: View {
             Toggle("Full expert bank (MoE, device cache only)", isOn: $viewModel.useFullExpertBank)
                 .disabled(viewModel.isRunning || viewModel.isBusy)
                 .font(.caption)
+            Toggle("Large prefill batch (MoE, 2048, device cache only)", isOn: $viewModel.useLargePrefillBatch)
+                .disabled(viewModel.isRunning || viewModel.isBusy)
+                .font(.caption)
             Picker("KV cache", selection: $viewModel.kvCacheType) {
                 ForEach(KVCacheType.allCases, id: \.rawValue) { type in
                     Text(type.rawValue).tag(type.rawValue)
@@ -159,7 +162,7 @@ struct ContentView: View {
         } header: {
             Text("Server")
         } footer: {
-            Text("Context is capped to fit this device's memory and the model's trained window. q8_0/q4_0 shrink the KV cache (far more tokens per byte — q4_0 ≈ 3.6x — for a tiny quality cost). \"Long context\" lifts the trained-window cap with YaRN RoPE scaling (factor derived from the context: ×4 at 128K, ×8 at 256K); leave it off for models already trained at the target — e.g. Qwen4-35B-A3B is native 1M, so 256K needs no YaRN. \"Device expert cache\" keeps a streamed MoE's experts in a Metal bank instead of CPU slots and reads ahead the next layer's predicted experts — experimental, measure it before trusting it. \"Full expert bank\" lifts that bank's 32-slot cap so it uses all leftover memory after the context (off = measured 32-slot cap; device cache only).")
+            Text("Context is capped to fit this device's memory and the model's trained window. q8_0/q4_0 shrink the KV cache (far more tokens per byte — q4_0 ≈ 3.6x — for a tiny quality cost). \"Long context\" lifts the trained-window cap with YaRN RoPE scaling (factor derived from the context: ×4 at 128K, ×8 at 256K); leave it off for models already trained at the target — e.g. Qwen4-35B-A3B is native 1M, so 256K needs no YaRN. \"Device expert cache\" keeps a streamed MoE's experts in a Metal bank instead of CPU slots and reads ahead the next layer's predicted experts — experimental, measure it before trusting it. \"Full expert bank\" lifts that bank's 32-slot cap so it uses all leftover memory after the context (off = measured 32-slot cap; device cache only). \"Large prefill batch\" trades part of that leftover memory for a 2,048-token compute micro-batch (2048/1024/512 fallback, device cache only; experimental, measure it).")
         }
     }
 

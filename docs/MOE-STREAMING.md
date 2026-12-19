@@ -107,6 +107,21 @@ experts, 8 active. Fork breakdown (HANDOFF):
    the engine cache key (appended only when on, so the default key still finds
    snapshots saved by earlier builds) and reloads the engine when flipped.
 
+9. **Large prefill batch (opt-in, unmeasured).** *Large prefill batch (MoE,
+   2048, device cache only)* adds a 2,048-token tier to `KVCacheSpec.contextPlan`
+   (`[2048, 1024, 512]`) with a conservative 4,400 MiB target-compute reserve
+   (3,600 MiB on the MTP system cap). The extra compute is taken from the
+   leftover bank budget (a static elastic split: the context is still granted
+   first and never shrinks to buy cache), and the plan falls back to 1,024/512
+   if 2,048 cannot back the desired context. It only applies when the device
+   cache is on — with CPU slots `n_ubatch` stays 1. It is in the engine cache
+   key (`|largePrefillBatch` only when on, so the default key is unchanged).
+   **Not yet measured on device**; the fork's new `b13143` (`5c214f421`) fills
+   the direct-I/O staging ring in half-ring waves so the next wave's reads
+   overlap the previous wave's uploads (one backend synchronize per pair of
+   waves). Next: publish the `b13143` xcframework, pin it, and A/B the toggle
+   at 7,567-token prompts on the same context.
+
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested): leftover KV after
 context and safety, divided by the per-slot cost (40 layers × 1.77 MB);
 `ExpertStreamSpec.slotCap` gates the opt-in full-bank ceiling to the device
@@ -231,7 +246,9 @@ cache path.
    the measured 32-slot baseline. *Expert read-ahead
    (MoE)* is the A/B: run the same prompt with it on and off at the same
    context — the fork logs its cache stats (hit rate, `read ahead = N`) about
-   every 100 decode tokens and again at unload.
+   every 100 decode tokens and again at unload. *Large prefill batch* is the
+   2,048-token prefill A/B (device cache on); the log shows `batch 2048` and a
+   smaller device bank because the compute reserve grew.
 4. The log should show, in order: `sharded model: 3 shard files`, `model probe:
    … across all shards`, `MoE experts pinned to the CPU`, the expert cache line,
    `creating context (… ubatch … …)`, `context ready`.

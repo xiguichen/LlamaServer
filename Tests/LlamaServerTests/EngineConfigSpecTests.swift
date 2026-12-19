@@ -16,12 +16,14 @@ final class EngineConfigSpecTests: XCTestCase {
                      deviceCache: Bool = false,
                      prefetch: Bool = true,
                      fullBank: Bool = false,
+                     largeBatch: Bool = false,
                      path: String = "m.gguf") -> String {
         EngineConfigSpec.cacheKey(modelPath: path, contextSize: ctx,
                                   kvCacheType: kv, yarnLongContext: yarn, useMtp: mtp,
                                   deviceExpertCache: deviceCache,
                                   expertPrefetch: prefetch,
-                                  fullExpertBank: fullBank)
+                                  fullExpertBank: fullBank,
+                                  largePrefillBatch: largeBatch)
     }
 
     func testTogglingMtpChangesCacheKey() {
@@ -46,6 +48,8 @@ final class EngineConfigSpecTests: XCTestCase {
                        "expert prefetch must be part of the key, else the A/B measures one setting twice")
         XCTAssertFalse(base == key(false, fullBank: true),
                        "full expert bank must be part of the key, else the toggle is ignored on restart")
+        XCTAssertFalse(base == key(false, largeBatch: true),
+                       "large prefill batch must be part of the key, else the toggle is ignored on restart")
     }
 
     func testDefaultKeyStaysStableForExistingSnapshots() {
