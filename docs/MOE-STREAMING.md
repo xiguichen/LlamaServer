@@ -1,8 +1,9 @@
 # MoE expert streaming (Qwen4-35B-A3B)
 
 Status of running a MoE GGUF larger than physical RAM on an iPhone, and the
-gaps that remain. Numbers here come from the fork's `docs/fork/HANDOFF.md`
-(2026-12-08, Linux VM) — **no Qwen4 run has been measured on a device yet**.
+gaps that remain. Early numbers here come from the fork's `docs/fork/HANDOFF.md`
+(2026-12-08, Linux VM); device runs are now recorded in
+[`PERFORMANCE.md`](PERFORMANCE.md#qwen4-35b-a3b-streaming-moe-prefill-2026-12-19).
 
 **2026-12-15:** a selected shard 2/3 is resolved to shard 1 before the probe and
 load (`GGUFShardSpec.loadPath`), and a NULL load reports llama.cpp's own last
@@ -30,8 +31,12 @@ scattered single-expert reads and synchronizing the backend for every reused sta
 slot. Fork release `b13142` skips those cache copies for large batches, uploads each
 contiguous run of used experts as one direct-I/O range, fills the staging ring in waves
 with one backend synchronize per wave, and drops the now-unused per-slot Metal events.
-The app pins `b13142`. **Device benchmark pending:** the speedup is not measured on a
-device yet, and the reader still has no automated test.
+The app pins `b13142`. **Measured on device** (`llamaserver-fe3a5c1`, 132,144
+context, q4_0 KV, full 4,051 MB bank, prefetch on): a 7,567-token prompt went
+from 822.87 s (9.20 t/s) on `07735a5`/`b13141` to **59.67 s (126.8 t/s)**, and a
+210-token prompt from 69.67 s (3.01 t/s) to **7.54 s (27.9 t/s)**; three-repeat
+medians were 45.1 t/s at 210–220 tokens and 127.1 t/s at 7,567–7,992. No GPU
+reset occurred. The reader still has no automated test.
 
 ## Target
 
@@ -95,7 +100,8 @@ experts, 8 active. Fork breakdown (HANDOFF):
    prediction costs a slot, not a stall. The reader's staging ring (32 × 2 MiB
    per device) lives inside the 256 MB safety margin, not in the slot budget.
    Whether the read-ahead helps on a phone is **unknown**: the reader has no
-   test and nothing has run on a device. *Full expert bank (MoE)* is part of
+   test and no device A/B of prefetch on/off yet (the 2026-12-19 runs had it on
+   for both builds). *Full expert bank (MoE)* is part of
    the engine cache key (appended only when on, so the default key still finds
    snapshots saved by earlier builds) and reloads the engine when flipped.
 
@@ -121,14 +127,16 @@ cache path.
    queues the reads without blocking the copy callback (`moe_cache_prefetch`,
    default off; flushed before the next layer's plan); the app sets both params
    from the same plan. It is compile-checked on the CPU backend only: the reader
-   has no test and nothing has run on a device, so whether the read-ahead wins
-   or loses on a phone is **unknown**. Next: a CPU-backend integration test of
-   the reader in the fork, then a device A/B of the toggle with prefetch on and
-   off. If the fork lacks the needed fix/param, update the fork and publish a
-   new xcframework release before bumping this app (`docs/STACK.md`).
+   has no test, and the read-ahead's device benefit is **unknown** (no prefetch
+   on/off A/B yet). Next: a CPU-backend integration test of the reader in the
+   fork, then a device A/B of the toggle with prefetch on and off. If the fork
+   lacks the needed fix/param, update the fork and publish a new xcframework
+   release before bumping this app (`docs/STACK.md`).
    Large-batch prompt prefill (`n_tokens > 32`) is handled separately: `b13142`
    skips piecemeal cache-hit copies and streams contiguous expert runs, with one
-   backend synchronize per staging wave. Its device throughput is **unmeasured**.
+   backend synchronize per staging wave. Measured on device 2026-12-19: 7,567
+   tokens in 59.67 s (126.8 t/s) vs 822.87 s (9.20 t/s) on `b13141`; see
+   `docs/PERFORMANCE.md`.
 2. **The reader's event waits aborted after a GPU reset — fixed in `b13140` and
    `b13141`.**
    - Teardown (device finding, 2026-12-16 10:30:25, first device run of the
@@ -152,11 +160,14 @@ cache path.
    unverified on a device:** the slot-reuse fix is built by the fork release; a
    device run that survives a GPU reset with the device cache on is the remaining
    step.
-3. **No device measurement.** Load, resident set, prefill rate and decode rate
-   for Qwen4 on a 12 GB phone are all unknown. Do not quote numbers here.
-   The fork's slot curve was measured only up to 32 slots at 128K; the full
-   expert bank (50 slots at 262,144 q4_0 here) is untested on device — A/B it
-   against the default 32-slot cap before trusting it.
+3. **Device measurement is only a start.** The 2026-12-19 `b13142` runs measured
+   prefill with the full expert bank on (4,051 MB at 132,144 context q4_0):
+   7,567 prompt tokens in 59.67 s (126.8 t/s; median 127.1 t/s over three
+   prompts of 7,567–7,992) and 210 tokens in 7.54 s (27.9 t/s; median 45.1 t/s
+   over 210–220), see `docs/PERFORMANCE.md`. Still unmeasured on device: the
+   full-bank-off 32-slot default against `b13142`, the prefetch on/off A/B,
+   resident set, and contexts above 8k tokens (the baseline did not complete
+   16k/32k).
 4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
    avoids it; on the CPU path a long prompt may still take minutes. Device logs
    (2026-12-18, build `c57f70b`, device expert cache on) show ~100–114 t/s on

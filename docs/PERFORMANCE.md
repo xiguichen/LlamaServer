@@ -371,6 +371,62 @@ in one session as `verify-gpu` moved 137 → 75 ms. Do not expect generation t/s
 from Swift-side per-token work; the reasons to keep these changes are bounded
 tool-envelope memory and cheaper stop matching.
 
+### Qwen4-35B-A3B streaming MoE prefill (2026-12-19)
+
+Baseline `llamaserver-07735a5` (fork pin `b13141`) vs fixed
+`llamaserver-fe3a5c1` (fork pin `b13142`, fork commit `152e44b8b`), same day,
+same model/config, one client, app foreground, `scripts/bench.py --max-tokens 64`.
+
+| | |
+|---|---|
+| model | `Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf` (40 MoE layers, 256 experts) |
+| context | **132,144** tokens (requested 132,144; budget 7,680 MiB) |
+| KV | q4_0, **5,760 B/token** |
+| batch | 1,024 (`device expert cache 4051 MB`) |
+| expert cache | Device expert cache ON, **Full expert bank ON** (4,051 MB bank), prefetch ON (cap 4) |
+| MTP / YaRN | off / off |
+| path | plain, all `finish=length`, 64 generated tokens |
+
+| build | prompt | prefill s | prefill t/s | gen t/s |
+|---|---|---|---|---|
+| `07735a5` (b13141) | 210 | 69.67 | 3.01 | 9.3 |
+| `07735a5` (b13141) | 7,567 | 822.87 | 9.20 | 9.1 |
+| `fe3a5c1` (b13142) | 210 | 7.54 | 27.85 | 6.71 |
+| `fe3a5c1` (b13142) | 7,567 | 59.67 | **126.81** | 10.89 |
+
+Same-day fixed-build repeat sweep (`--repeats 3`; prompt 210/220 and
+7,567/7,991/7,992 tokens, all `reused=0`):
+
+| prompt | prefill s | prefill t/s | gen t/s |
+|---|---|---|---|
+| 210 | 6.12 | 34.3 | 12.5 |
+| 7,567 | 59.54 | 127.1 | 12.5 |
+| 220 | 4.88 | 45.1 | 11.1 |
+| 7,991 | 62.71 | 127.4 | 8.4 |
+| 220 | 4.82 | 45.7 | 9.2 |
+| 7,992 | 66.49 | 120.2 | 8.6 |
+
+Medians (n=3): **45.1 t/s prefill at 210–220 tokens** and **127.1 t/s prefill
+at 7,567–7,992 tokens** (gen medians 11.1 / 8.6 t/s, falling across repeats as
+the device warms). Prefill is **9.2× faster at 210 tokens** and **13.8× faster
+at 7,567 tokens** than the `b13141` baseline; generation is not a clean
+comparison (thermal drift and cold-bank state: the first post-launch request
+generated 6.7 t/s, later runs reached 12.5 t/s).
+
+Protocol limits: the baseline is a single run recorded earlier the same day
+(only the 210- and 7,567-token cases completed); it is not an alternating
+paired A/B. The fixed build's three repeats are back-to-back, so its generation
+column drifts down while prefill stays 120–127 t/s. No GPU reset or decode
+failure appeared in the logs; `reused=0` on every case.
+
+Cause: for ubatches wider than 32 tokens the MoE cache slot maps are bypassed,
+so `b13141` still copied cache-hit experts piecemeal from the warm 4 GB bank and
+read the gaps with direct I/O, reusing the 32-slot staging ring with a backend
+synchronize per piece. `b13142` skips `copy_experts()` for those batches and
+uploads each contiguous run of used experts as one direct-I/O range, with one
+backend synchronize per staging wave. The full bank is untouched during prefill
+and remains available for single-token decode.
+
 ### KV cache and prefix reuse
 
 Reuse works, including across the periodic context recreate:
