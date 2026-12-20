@@ -126,7 +126,8 @@ Sources/App/
   LlamaServerApp.swift            App entry point
   ContentView.swift               SwiftUI UI (models list, import, download, start/stop)
   ServerViewModel.swift           UI <-> engine/server glue
-  ModelStore.swift                Model library (list/import/delete in Documents/models)
+  ModelStore.swift                Model library (Documents/models + linked external originals)
+  ModelImportSpec.swift           Pure path/name rules for no-copy local imports
   ModelDownloader.swift           URL download to disk with live progress
   LlamaInference.swift            llama.cpp C API wrapper (load/tokenize/generate)
   LlamaHTTPServer.swift           HTTP server + OpenAI routes (Telegraph)
@@ -204,12 +205,19 @@ After install — three ways to add a model, then run it:
    - **Download from URL**: paste a direct `.gguf` link (e.g. a Hugging Face
      `…/resolve/main/model.gguf`) into the *Download from URL* field and tap
      **Download** — progress is shown live.
-   - **Import**: tap **Import** (Models section) to copy a `.gguf` from Files /
-     iCloud into the app.
+   - **Import**: tap **Import** (Models section) to add a `.gguf` from Files /
+     iCloud. A model already on this iPhone is used without duplicating it: a
+     file in the app's own container (dropped into On My iPhone → **LlamaServer**)
+     is moved into `Documents/models`; a file elsewhere is linked in place with a
+     security-scoped bookmark. Only a renamed split shard falls back to a copy so
+     llama.cpp can give it its canonical shard name.
    - **Files app / Finder**: drop a `.gguf` into On My iPhone → **LlamaServer**,
-     then Import it.
+     then Import it (the original file is moved into `Documents/models`).
 2. **Pick a model** from the **Models** list (tap to select; swipe to delete).
-   All models live in the app's `Documents/models` and persist between launches.
+   Downloaded and app-local models live in `Documents/models`; linked imports
+   stay at their original location, with their bookmarks in
+   `Library/Application Support/ModelReferences/references.json`. Deleting a
+   linked model removes the library link only, not the original file.
 3. Set a port (default `8443`) and tap **Start Server**.
 4. The UI shows the endpoint, e.g. `http://192.168.1.50:8443`. Point your OpenAI
    client there (plain HTTP — no certificate needed).

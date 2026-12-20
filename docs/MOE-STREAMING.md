@@ -40,6 +40,15 @@ from 822.87 s (9.20 t/s) on `07735a5`/`b13141` to **59.67 s (126.8 t/s)**, and a
 medians were 45.1 t/s at 210–220 tokens and 127.1 t/s at 7,567–7,992. No GPU
 reset occurred. The reader still has no automated test.
 
+**2026-12-20:** importing a model from the phone's own disk no longer duplicates
+multi-GB files. App-container files are moved (same-volume rename) into
+`Documents/models`; files outside the container are linked in place with a
+security-scoped bookmark persisted in `Library/Application Support/ModelReferences/references.json`,
+held for the process lifetime and resolved on each launch. Only a renamed
+external split shard is copied to get the canonical filename llama.cpp requires.
+Deleting a linked model removes the link only. Next: CI build + an on-device
+import and relaunch check.
+
 ## Target
 
 `Qwen/Qwen4-35B-A3B` Q4_K_M: 32.9 GB across 3 shards, 40 MoE layers, 256
@@ -217,7 +226,7 @@ cache path.
 ## How to try it on a device
 
 1. Put all shard files from the repo in the same Models directory (one shard URL
-   downloads the whole set, or copy them in via Files), then select the model.
+   downloads the whole set, or import them in place from Files), then select the model.
    The library lists each shard separately; selecting shard 2/3 is resolved to
    shard 1 before the probe and load, because `llama_model_load_from_file`
    rejects any other shard (`illegal split file idx ... model must be loaded
@@ -227,9 +236,12 @@ cache path.
    and holds no weights (shards 2–3 are 28.0 GB and 4.9 GB). Importing it alone
    and renaming it (`Qwen4-35b-a3b.gguf`) used to fail with llama.cpp's `invalid
    split file name`; the app now reads `split.count` from the header and says
-   that the other shards are missing. Imports are also renamed to the canonical
+   that the other shards are missing. Imports are also stored under the canonical
    `<name>-0000N-of-0000M.gguf` from `split.no`, so three files that arrived with
-   the same or deduped names still pair up. That scan covers any shard count and
+   the same or deduped names still pair up. App-local files are renamed in place;
+   external files keep their original location via a security-scoped bookmark,
+   while only a renamed external shard is copied to obtain the canonical name.
+   That scan covers any shard count and
    any repo: unsloth's per-quant folders split into 2 files, and their headers
    carry a full ~11 MB tokenizer block before the `split.*` keys.
 2. Start conservatively: a small context (32k) and MTP off, then raise the
@@ -279,10 +291,12 @@ cache path.
 - **A split file's name is part of the wire format.** llama.cpp derives the
   sibling shard names from the selected file's name, so a renamed shard cannot
   load and the loader's error (`invalid split file name`) hides which shards are
-  missing. `ModelStore.importModel` stores every shard as
-  `<base>-0000N-of-0000M.gguf` from the header's `split.no`, and
+  missing. `ModelStore.importModel` moves app-local files and links external
+  files in place under `<base>-0000N-of-0000M.gguf` from the header's `split.no`
+  (only a renamed external shard is copied to obtain that canonical name), and
   `GGUFShardSpec.splitLoadReason` refuses a renamed shard before the load with
-  the count read from `split.count` (`GGUFHeader`).
+  the count read from `split.count` (`GGUFHeader`). External links are held via
+  security-scoped bookmarks in `Application Support/ModelReferences`.
 - The CPU slot cache and the device cache never run at once: the device cache
   uses the slot budget and the CPU slots stay 0.
 - **A device-cache context must be freed, and its reader waited out on the

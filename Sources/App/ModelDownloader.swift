@@ -82,7 +82,7 @@ final class ModelDownloader: NSObject, ObservableObject {
         }
 
         let requests = ShardDownloadSpec.requests(for: url)
-        let existing = Set(ModelStore.shared.list().map(\.name))
+        let existing = ModelStore.shared.localFileNames()
         let pending = ShardDownloadSpec.pending(requests, existingNames: existing)
 
         stateQueue.async {
