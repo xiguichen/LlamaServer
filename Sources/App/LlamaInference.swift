@@ -1517,7 +1517,6 @@ final class LlamaInference: @unchecked Sendable {
             snapshotTokens = []
             snapshotBlobPath = nil
             snapshotMemoryData = nil
-            anchorMemoryData = nil
             snapshotMetadataLoaded = true
         } else {
             discardPromptSnapshot()
@@ -1672,10 +1671,13 @@ final class LlamaInference: @unchecked Sendable {
     }
 
     /// Descriptor for the first/continuation request session anchor:
-    /// tokenized leading system prefix, its SHA, and whether the request is the
-    /// explicit first message of a conversation.
+    /// tokenized leading system prefix, its stable head SHA, and whether the
+    /// request is the explicit first message of a conversation.
     struct SessionAnchorRequest {
-        let sha: String
+        /// SHA-256 of the stable head of `prefixTokens` (see
+        /// `PromptSessionSpec.anchorHeadSHA`). Used to name the anchor; the
+        /// full token array is still prefix-checked before restore.
+        let headSHA: String
         let prefixTokens: [llama_token]
         let firstRequest: Bool
     }
@@ -1832,14 +1834,20 @@ final class LlamaInference: @unchecked Sendable {
 
     // --- Session prefix anchor (system prompt + skills block) -----------------
     // The first request of a pi/opencode session carries the reusable system
-    // prompt (including skills/tools instructions). We save a snapshot of that
-    // leading prefix keyed by the SHA-256 of its token IDs. Later requests with
-    // the same SHA can restore it even when the live cache/prompt history was
-    // changed by a new session or /compact.
-    private var anchorSHA: String?
+    // prompt (including skills/tools instructions). We save a snapshot of the
+    // leading prefix, named by the SHA-256 of its stable head and ending a
+    // little before the system-prefix tail. Later requests can restore it even
+    // when the client changed trailing text (e.g. an MCP "connecting" note) or
+    // changed the live history. The saved token array is always prefix-checked
+    // before restore, so the head SHA only narrows the lookup.
+    //
+    // Session anchors are always disk-backed: they are written at most once per
+    // new session, not per turn, so the memory/disk toggle for automatic
+    // per-turn snapshots does not need to apply to them. Persisting them lets a
+    // new session reuse the system prefix after an app relaunch.
+    private var anchorHeadSHA: String?
     private var anchorTokens: [llama_token] = []
     private var anchorBlobPath: String?
-    private var anchorMemoryData: Data?
     private var hasAnchorSnapshot = false
 
     private func metadataPath(for cacheKey: String) -> String {
@@ -1848,8 +1856,8 @@ final class LlamaInference: @unchecked Sendable {
             PromptSnapshotSpec.metadataFileName(identifier: identifier)).path
     }
 
-    private func anchorCacheKey(_ sha: String) -> String {
-        PromptSessionSpec.anchorCacheKey(configKey: promptSnapshotKey, prefixSHA: sha)
+    private func anchorCacheKey(_ headSHA: String) -> String {
+        PromptSessionSpec.anchorCacheKey(configKey: promptSnapshotKey, headSHA: headSHA)
     }
 
     private func validateBlob(_ meta: PromptSnapshotSpec.Metadata,
@@ -1952,13 +1960,12 @@ final class LlamaInference: @unchecked Sendable {
     }
 
     private func discardAnchorSnapshot(removeDisk: Bool) {
-        if removeDisk, let sha = anchorSHA {
-            removeSnapshotFiles(cacheKey: anchorCacheKey(sha), blobPath: anchorBlobPath)
+        if removeDisk, let headSHA = anchorHeadSHA {
+            removeSnapshotFiles(cacheKey: anchorCacheKey(headSHA), blobPath: anchorBlobPath)
         }
-        anchorSHA = nil
+        anchorHeadSHA = nil
         anchorTokens = []
         anchorBlobPath = nil
-        anchorMemoryData = nil
         hasAnchorSnapshot = false
     }
 
@@ -2071,68 +2078,93 @@ final class LlamaInference: @unchecked Sendable {
         snapshotMetadataLoaded = true
     }
 
-    /// Ensures the anchor record for `sha` is loaded from its storage. Returns
-    /// true when a usable anchor snapshot is held in memory.
+    /// Ensures the anchor record for the request's stable head is loaded from
+    /// disk. Returns true when the loaded token array is an exact prefix of
+    /// `requestPrefix`; a head collision or a changed body rejects the record
+    /// and makes the caller save a fresh anchor.
     @discardableResult
-    private func prepareAnchorSnapshot(sha: String) -> Bool {
-        if hasAnchorSnapshot && anchorSHA == sha {
-            FileLogger.shared.info("KV session anchor hit for sha \(sha.prefix(12)) (\(anchorTokens.count) tokens, \(inMemorySnapshot ? "memory" : "disk"))")
-            return true
+    private func prepareAnchorSnapshot(headSHA: String,
+                                       requestPrefix: [llama_token]) -> Bool {
+        let requestInts = requestPrefix.map { Int32($0) }
+        if anchorHeadSHA == headSHA, hasAnchorSnapshot, !anchorTokens.isEmpty {
+            let anchorInts = anchorTokens.map { Int32($0) }
+            if PromptSessionSpec.anchorIsCompatible(anchor: anchorInts,
+                                                    requestPrefix: requestInts) {
+                FileLogger.shared.info("KV session anchor hit for sha \(headSHA.prefix(12)) (\(anchorTokens.count) tokens, disk)")
+                return true
+            }
+            // Keep a longer in-memory anchor: a dense cache can trim it, and a
+            // later longer prompt can use it. Do not replace it with a shorter
+            // one for this request.
+            if anchorTokens.count > requestPrefix.count,
+               requestInts.elementsEqual(anchorInts.prefix(requestInts.count)) {
+                FileLogger.shared.info("KV session anchor is longer than this request (sha \(headSHA.prefix(12)), \(anchorTokens.count) vs \(requestPrefix.count) tokens); keeping it")
+                return false
+            }
+            // Same head but a genuinely different body: this record is stale.
+            discardAnchorSnapshot(removeDisk: true)
+        } else {
+            // A different head leaves other disk anchors addressable by their
+            // own key; just drop this instance's in-memory record.
+            discardAnchorSnapshot(removeDisk: false)
         }
-        // A different SHA starts a new session; drop only the in-memory record
-        // (disk anchors for other SHAs remain addressable by their key).
-        anchorSHA = sha
-        anchorTokens = []
-        anchorBlobPath = nil
-        anchorMemoryData = nil
-        hasAnchorSnapshot = false
-        if inMemorySnapshot {
-            FileLogger.shared.info("KV session anchor miss for sha \(sha.prefix(12)) — will generate and save in memory")
-            return false
-        }
-        let key = anchorCacheKey(sha)
+        let key = anchorCacheKey(headSHA)
         let metaPath = metadataPath(for: key)
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: metaPath)) else {
-            FileLogger.shared.info("KV session anchor miss for sha \(sha.prefix(12)) — will generate and save")
+            FileLogger.shared.info("KV session anchor miss for sha \(headSHA.prefix(12)) — will generate and save")
             return false
         }
         guard let meta = PromptSnapshotSpec.decodeMetadata(data, expectedCacheKey: key),
-              meta.prefixSHA == nil || meta.prefixSHA == sha else {
-            FileLogger.shared.warn("KV session anchor metadata unusable for sha \(sha.prefix(12)); ignoring")
+              meta.prefixSHA == nil || meta.prefixSHA == headSHA else {
+            FileLogger.shared.warn("KV session anchor metadata unusable for sha \(headSHA.prefix(12)); ignoring")
             return false
         }
         guard let blobURL = validateBlob(meta, metadataPath: metaPath) else { return false }
-        anchorTokens = meta.tokens.map { llama_token($0) }
+        let tokens = meta.tokens.map { llama_token($0) }
+        let tokenInts = tokens.map { Int32($0) }
+        if !PromptSessionSpec.anchorIsCompatible(anchor: tokenInts,
+                                                 requestPrefix: requestInts) {
+            // A longer stored anchor can still serve a dense cache (which trims
+            // the suffix) and is valuable for a later longer prompt. Keep it
+            // instead of replacing it with a shorter one; the caller will skip
+            // the save for this request.
+            let storedIsLongerPrefix = tokens.count > requestPrefix.count
+                && requestInts.elementsEqual(tokenInts.prefix(requestInts.count))
+            if storedIsLongerPrefix {
+                anchorHeadSHA = headSHA
+                anchorTokens = tokens
+                anchorBlobPath = blobURL.path
+                hasAnchorSnapshot = true
+                FileLogger.shared.info("KV session anchor is longer than this request (sha \(headSHA.prefix(12)), \(tokens.count) vs \(requestPrefix.count) tokens); keeping it")
+                return false
+            }
+            FileLogger.shared.info("KV session anchor unusable for sha \(headSHA.prefix(12)) — stored \(tokens.count) tokens no longer prefix this request; replacing")
+            removeSnapshotFiles(cacheKey: key, blobPath: blobURL.path)
+            return false
+        }
+        anchorHeadSHA = headSHA
+        anchorTokens = tokens
         anchorBlobPath = blobURL.path
-        anchorMemoryData = nil
         hasAnchorSnapshot = true
-        FileLogger.shared.info("KV session anchor hit for sha \(sha.prefix(12)) (\(anchorTokens.count) tokens, \(meta.blobBytes) bytes)")
+        FileLogger.shared.info("KV session anchor hit for sha \(headSHA.prefix(12)) (\(tokens.count) tokens, \(meta.blobBytes) bytes)")
         return true
     }
 
+    /// Session anchors are always disk-backed: they are written at most once
+    /// per new session, and surviving a relaunch is the point. The memory/disk
+    /// toggle remains for the high-frequency automatic snapshots.
     @discardableResult
-    private func saveAnchorSnapshot(_ tokens: [llama_token], sha: String) -> Bool {
+    private func saveAnchorSnapshot(_ tokens: [llama_token], headSHA: String) -> Bool {
         guard !tokens.isEmpty else { return false }
-        if inMemorySnapshot {
-            guard let data = captureMemorySnapshot(tokens) else { return false }
-            anchorSHA = sha
-            anchorTokens = tokens
-            anchorMemoryData = data
-            anchorBlobPath = nil
-            hasAnchorSnapshot = true
-            FileLogger.shared.info("KV session anchor saved in memory (sha \(sha.prefix(12)), \(tokens.count) tokens, \(data.count) bytes)")
-            return true
-        }
-        let key = anchorCacheKey(sha)
+        let key = anchorCacheKey(headSHA)
         guard let path = writeDiskSnapshot(tokens, cacheKey: key,
                                            metadataPath: metadataPath(for: key),
-                                           prefixSHA: sha) else { return false }
-        anchorSHA = sha
+                                           prefixSHA: headSHA) else { return false }
+        anchorHeadSHA = headSHA
         anchorTokens = tokens
-        anchorMemoryData = nil
         anchorBlobPath = path
         hasAnchorSnapshot = true
-        FileLogger.shared.info("KV session anchor saved to disk (sha \(sha.prefix(12)), \(tokens.count) tokens)")
+        FileLogger.shared.info("KV session anchor saved to disk (sha \(headSHA.prefix(12)), \(tokens.count) tokens)")
         return true
     }
 
@@ -2166,10 +2198,10 @@ final class LlamaInference: @unchecked Sendable {
                                         memory: snapshotMemoryData, blobPath: snapshotBlobPath,
                                         sha: nil))
         }
-        if let sha = anchorSHAForRequest, hasAnchorSnapshot, anchorSHA == sha,
+        if let sha = anchorSHAForRequest, hasAnchorSnapshot, anchorHeadSHA == sha,
            !anchorTokens.isEmpty {
             candidates.append(Candidate(kind: "anchor", tokens: anchorTokens,
-                                        memory: anchorMemoryData, blobPath: anchorBlobPath,
+                                        memory: nil, blobPath: anchorBlobPath,
                                         sha: sha))
         }
         guard !candidates.isEmpty else {
@@ -2463,11 +2495,12 @@ final class LlamaInference: @unchecked Sendable {
 
         // --- Session prefix anchor (system prompt + skills block) -------------
         // pi/opencode send the reusable system prompt/skills block on the first
-        // request of a conversation. Its token SHA keys an anchor snapshot of
-        // that leading prefix; later requests with the same SHA can restore it
-        // even when the live cache was cleared or a new session/compaction
-        // replaced the conversation history.
-        var anchorPrefixLen = 0
+        // request of a conversation. The SHA of its stable head names an anchor
+        // snapshot that stops a little before the system-prefix tail; later
+        // requests can restore it even when the live cache was cleared, a new
+        // session/compaction replaced the history, or the client changed only
+        // trailing system text (e.g. an MCP connection note).
+        var anchorSaveLen = 0
         var anchorRequestSHA: String? = nil
         var anchorNeedsSave = false
         var anchorIsFirstRequest = false
@@ -2476,16 +2509,24 @@ final class LlamaInference: @unchecked Sendable {
             var lcp = 0
             while lcp < maxLCP && request.prefixTokens[lcp] == promptTokens[lcp] { lcp += 1 }
             if lcp == request.prefixTokens.count, lcp > 0, lcp < promptTokens.count {
-                anchorPrefixLen = lcp
-                anchorRequestSHA = request.sha
+                anchorSaveLen = PromptSessionSpec.anchorSaveLength(prefixCount: lcp)
+                anchorRequestSHA = request.headSHA
                 anchorIsFirstRequest = request.firstRequest
-                let hadAnchor = prepareAnchorSnapshot(sha: request.sha)
-                anchorNeedsSave = !hadAnchor
+                let hadAnchor = prepareAnchorSnapshot(headSHA: request.headSHA,
+                                                      requestPrefix: request.prefixTokens)
+                // Save only when this head has no usable anchor. A compatible
+                // anchor is never replaced: on a hybrid cache a *shorter*
+                // anchor is usable by every later prompt that extends it,
+                // while a longer one is unusable for any shorter prompt, so
+                // growing it would trade hit rate for a few tokens.
+                let storedAnchorIsLonger = !hadAnchor && hasAnchorSnapshot
+                    && anchorTokens.count > request.prefixTokens.count
+                anchorNeedsSave = anchorSaveLen > 0 && !hadAnchor && !storedAnchorIsLonger
                 if request.firstRequest {
-                    FileLogger.shared.info("first request session prefix detected (sha \(request.sha.prefix(12)), \(lcp) prefix tokens, prompt \(promptTokens.count))")
+                    FileLogger.shared.info("first request session prefix detected (sha \(request.headSHA.prefix(12)), \(lcp) prefix tokens, anchor \(anchorSaveLen), prompt \(promptTokens.count))")
                 }
                 if anchorNeedsSave {
-                    FileLogger.shared.info("KV session anchor will be generated and saved (sha \(request.sha.prefix(12)), \(lcp) tokens)")
+                    FileLogger.shared.info("KV session anchor will be generated and saved (sha \(request.headSHA.prefix(12)), \(anchorSaveLen) tokens)")
                 }
             } else {
                 FileLogger.shared.debug("session anchor ignored — prefix mismatch at token \(lcp) (anchor \(request.prefixTokens.count), prompt \(promptTokens.count))")
@@ -2607,11 +2648,11 @@ final class LlamaInference: @unchecked Sendable {
         // its prefix. Rewind to the anchor boundary so the save below captures
         // exactly the system/skills prefix state: dense caches trim with
         // seq_rm; hybrid caches are indivisible and must clear/re-decode.
-        if anchorNeedsSave, anchorPrefixLen > 0, reuseLen >= anchorPrefixLen {
+        if anchorNeedsSave, anchorSaveLen > 0, reuseLen >= anchorSaveLen {
             if supportsPartialCacheReuse,
                let memory = llama_get_memory(context),
-               llama_memory_seq_rm(memory, 0, llama_pos(anchorPrefixLen), -1) {
-                reuseLen = anchorPrefixLen
+               llama_memory_seq_rm(memory, 0, llama_pos(anchorSaveLen), -1) {
+                reuseLen = anchorSaveLen
             } else {
                 if let memory = llama_get_memory(context) {
                     llama_memory_clear(memory, false)
@@ -2874,8 +2915,8 @@ final class LlamaInference: @unchecked Sendable {
         // restore it whole). Decode up to each boundary so each state is
         // captured at the exact token position; always finish through `total`.
         var boundaries: [Int] = []
-        let saveAnchorAt: Int? = (anchorNeedsSave && anchorRequestSHA != nil && anchorPrefixLen > 0)
-            ? anchorPrefixLen : nil
+        let saveAnchorAt: Int? = (anchorNeedsSave && anchorRequestSHA != nil && anchorSaveLen > 0)
+            ? anchorSaveLen : nil
         if let b = saveAnchorAt, b >= reuseLen, b <= total { boundaries.append(b) }
         let saveAutoAt: Int? = (!supportsPartialCacheReuse && saveSnapshotBoundary && stableSnapshotLen > 0)
             ? stableSnapshotLen : nil
@@ -2892,10 +2933,10 @@ final class LlamaInference: @unchecked Sendable {
             }
             if let b = saveAnchorAt, boundary == b, !anchorSaved,
                let sha = anchorRequestSHA {
-                if saveAnchorSnapshot(Array(promptTokens[0..<b]), sha: sha) {
+                if saveAnchorSnapshot(Array(promptTokens[0..<b]), headSHA: sha) {
                     anchorSaved = true
                     if anchorIsFirstRequest {
-                        FileLogger.shared.info("first request session anchor saved (sha \(sha.prefix(12)), \(b) tokens, \(inMemorySnapshot ? "memory" : "disk"))")
+                        FileLogger.shared.info("first request session anchor saved (sha \(sha.prefix(12)), \(b) tokens, disk)")
                     }
                 } else {
                     FileLogger.shared.warn("KV session anchor save failed (sha \(sha.prefix(12)), \(b) tokens)")

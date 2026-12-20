@@ -53,11 +53,12 @@ detail in `AGENTS.md`.
   `llama_state_seq_set_data`, avoiding per-turn/checkpoint disk I/O. Memory
   mode skips loading persisted automatic snapshots at init and reserves
   `KVCacheSpec.inMemorySnapshotBytesPerToken` (the target KV per token plus
-  ~25% for the session-anchor share) in `contextPlan`, so the KV context never
-  plans against bytes the snapshot also needs. Toggling the mode changes the
-  engine cache key and reloads the engine, but preserves existing disk
-  snapshots so toggling back to disk can restore them; memory snapshots do not
-  survive a relaunch.
+  ~25% conservative headroom) in `contextPlan`, so the KV context never plans
+  against bytes the snapshot also needs. Toggling the mode changes the engine
+  cache key and reloads the engine, but preserves existing disk snapshots so
+  toggling back to disk can restore them; memory snapshots do not survive a
+  relaunch. Session anchors are separate and always disk-backed (below), so
+  the headroom is a safety margin rather than a second in-RAM anchor copy.
 - Manual **Save State** snapshots are always disk-backed under
   `EngineConfigSpec.manualSnapshotKey` (`<promptSnapshotKey>|manual`) and are
   never loaded at engine init. After a relaunch the user must tap **Load Saved
@@ -71,15 +72,34 @@ detail in `AGENTS.md`.
   completions or continuations are not first requests. The leading system
   messages — including the tool schema block injected by `ToolPrompt.inject`
   and any skills text — are rendered with `addGenerationPrompt: false` and
-  tokenized into the exact leading token prefix; its SHA-256
-  (`PromptSessionSpec.prefixSHA256`) keys the anchor
-  (`anchorCacheKey(configKey:prefixSHA:)`). The first request (and any later
-  request whose matching SHA has no anchor yet) saves a snapshot at that exact
-  token boundary during prefill (`saveAnchorSnapshot`); later requests with the
-  same SHA look it up (`prepareAnchorSnapshot`) and restore it when the live
-  cache cannot satisfy the prompt, falling back to the automatic snapshot or a
-  full decode. Anchors follow the same memory/disk toggle and log first-request
-  detection, anchor hit/miss, and save events at INFO.
+  tokenized into the exact leading token prefix. The anchor is named by the
+  SHA-256 of the first `PromptSessionSpec.anchorHeadTokenCount` (1,024) tokens
+  (`anchorHeadSHA`), not the whole prefix: a client can change trailing system
+  text between sessions (pi's MCP `connecting` note is the measured case)
+  without losing the anchor. Before restore, the saved token array must still
+  be an exact prefix of the request (`anchorIsCompatible`); the head SHA only
+  narrows the lookup, so a collision cannot apply a wrong state.
+  The saved boundary is `anchorSaveLength` — the system prefix minus up to
+  `anchorTailTokenCount` (256) trailing tokens, keeping at least half of a
+  short prefix. A small tail change therefore cannot make the saved state
+  longer than the new prompt, which a hybrid cache cannot trim.
+  The first request (and any later request whose compatible anchor is missing)
+  saves a snapshot at that boundary during prefill
+  (`saveAnchorSnapshot`); later requests look it up
+  (`prepareAnchorSnapshot`) and restore it when the live cache cannot satisfy
+  the prompt, falling back to the automatic snapshot or a full decode. A
+  compatible but longer stored anchor is kept (dense caches can trim it) and
+  is not overwritten by a shorter request.
+  Session anchors are **always disk-backed**, independent of the
+  `useInMemorySnapshot` toggle: they are written at most once per new session,
+  not per turn, and surviving a relaunch is their purpose. The toggle still
+  controls the high-frequency automatic per-turn/checkpoint snapshots.
+  Device evidence 2026-12-20 (`llamaserver-08947ae`): two pi sessions differed
+  only by 19 tokens in the `codemode` MCP connection note (7,213 → 7,194
+  prefix tokens); the whole-prefix SHA missed. The 6,957-token tail-trimmed
+  anchor is a valid prefix of the second session; device verification on the
+  new build is pending. Logs: `KV session anchor hit/miss`,
+  `first request session prefix detected`, and the saved token count at INFO.
 - **TODO (deferred): `/compact`.** Handle `/compact` specially when it is
   implemented: it is a mid-conversation prefix replacement, not a new
   pi/opencode first request, and must not overwrite or be misclassified as a

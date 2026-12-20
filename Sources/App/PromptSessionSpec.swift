@@ -11,7 +11,8 @@ enum PromptSnapshotStorage: String, CaseIterable {
 }
 
 /// Pure rules for identifying the first request of a client conversation and
-/// naming a reusable system/skills prefix snapshot by its SHA-256.
+/// naming a reusable system/skills prefix snapshot by the SHA-256 of its
+/// stable head.
 enum PromptSessionSpec {
 
     /// Leading contiguous `system` turns. pi/opencode carry the system prompt,
@@ -50,10 +51,50 @@ enum PromptSessionSpec {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Cache key stored with the session prefix anchor. It carries the system
-    /// prefix SHA so a request with a different system prompt/skills block
-    /// cannot accidentally restore the old anchor.
-    static func anchorCacheKey(configKey: String, prefixSHA: String) -> String {
-        "\(configKey)|anchor|\(prefixSHA)"
+    // MARK: - Session anchor rules
+
+    /// Leading tokens that form the stable anchor key. A client can change
+    /// trailing system-prompt text between sessions (e.g. pi adding or removing
+    /// an MCP "connecting" note) without changing this head, so the anchor
+    /// remains addressable. The saved token array is still verified as an
+    /// exact prefix before restore, so a head collision cannot apply a wrong
+    /// state.
+    static let anchorHeadTokenCount = 1024
+
+    /// Trailing system-prefix tokens left out of the saved anchor. The anchor
+    /// then stays a valid prefix when the client shortens the prompt tail by
+    /// up to this many tokens, which is the observed failure mode (a 19-token
+    /// MCP connection note). This is a robustness margin, not a correctness
+    /// boundary; every restore still checks the exact token prefix.
+    static let anchorTailTokenCount = 256
+
+    /// Stable head used to name an anchor, so the same system/skills prefix
+    /// remains findable when only its tail changed.
+    static func anchorHeadSHA(tokens: [Int32]) -> String {
+        prefixSHA256(tokens: Array(tokens.prefix(min(tokens.count, anchorHeadTokenCount))))
+    }
+
+    /// Number of leading tokens to save for a system prefix of `prefixCount`
+    /// tokens. Leave the tail out, but for a short prefix leave at most a
+    /// quarter so a usable anchor still exists.
+    static func anchorSaveLength(prefixCount: Int) -> Int {
+        guard prefixCount > 1 else { return 0 }
+        let margin = min(anchorTailTokenCount, max(0, prefixCount / 4))
+        return max(1, prefixCount - margin)
+    }
+
+    /// True when `anchor` is a non-empty prefix of `requestPrefix`. This is the
+    /// exact check used before restoring a session anchor; the head SHA only
+    /// narrows the search, it never replaces this comparison.
+    static func anchorIsCompatible(anchor: [Int32], requestPrefix: [Int32]) -> Bool {
+        guard !anchor.isEmpty, anchor.count <= requestPrefix.count else { return false }
+        return anchor.elementsEqual(requestPrefix.prefix(anchor.count))
+    }
+
+    /// Cache key stored with the session prefix anchor. It carries the stable
+    /// head SHA so a request whose system prompt changed after the head still
+    /// finds the anchor, while `anchorIsCompatible` rejects a real mismatch.
+    static func anchorCacheKey(configKey: String, headSHA: String) -> String {
+        "\(configKey)|anchor|\(headSHA)"
     }
 }

@@ -206,8 +206,9 @@ agnostic: the batch, not the KV type, dominates the workspace.
 
 When automatic prompt snapshots use RAM (`useInMemorySnapshot`), `contextPlan`
 adds `KVCacheSpec.inMemorySnapshotBytesPerToken(targetKvBytesPerToken:)` to the
-per-token charge: one target-KV-sized serialized state plus ~25% for the session
-prefix anchor. The effective per-token divisor is
+per-token charge: one target-KV-sized serialized state plus ~25% conservative
+headroom. Session anchors are disk-backed, so the headroom is not a second
+in-RAM anchor copy. The effective per-token divisor is
 `chargedBytesPerToken + snapshotBytesPerToken`, so the KV cache and the RAM
 snapshot cannot spend the same bytes. The reserve is a conservative planning
 figure, not a measured snapshot size; disk mode adds zero.

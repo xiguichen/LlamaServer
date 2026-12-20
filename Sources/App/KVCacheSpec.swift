@@ -238,15 +238,16 @@ enum KVCacheSpec {
         /// Memory committed outside the KV cache (expert slot cache + safety).
         let extraReserveBytes: Int
         /// Per-token memory reserved for an in-memory automatic prompt snapshot
-        /// (primary state plus the session-anchor share). Added to the KV
-        /// charge when sizing the context; zero for disk snapshots.
+        /// (primary state plus conservative headroom). Added to the KV charge
+        /// when sizing the context; zero for disk snapshots.
         let snapshotBytesPerToken: Int
     }
 
     /// Bytes per token reserved when automatic prompt snapshots live in RAM.
     /// A serialized sequence state is roughly the target KV cache itself; the
-    /// extra 25% covers the session-anchor prefix stored alongside it. This is
-    /// a planning reserve, not a measured snapshot size.
+    /// extra 25% is conservative headroom. Session anchors are disk-backed, so
+    /// this is not a second in-RAM anchor copy. This is a planning reserve, not
+    /// a measured snapshot size.
     static func inMemorySnapshotBytesPerToken(targetKvBytesPerToken: Int) -> Int {
         max(0, targetKvBytesPerToken) + max(0, targetKvBytesPerToken) / 4
     }

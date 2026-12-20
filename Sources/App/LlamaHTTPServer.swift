@@ -1305,9 +1305,9 @@ final class LlamaHTTPServer {
               let tokens = inference.sessionPrefixTokens(leadingSystemMessages: leading,
                                                          format: wireFormat),
               !tokens.isEmpty else { return nil }
-        let sha = PromptSessionSpec.prefixSHA256(tokens: tokens.map { Int32($0) })
+        let headSHA = PromptSessionSpec.anchorHeadSHA(tokens: tokens.map { Int32($0) })
         return LlamaInference.SessionAnchorRequest(
-            sha: sha,
+            headSHA: headSHA,
             prefixTokens: tokens,
             firstRequest: PromptSessionSpec.isFirstRequest(originalMessages))
     }

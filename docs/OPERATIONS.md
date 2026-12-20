@@ -147,19 +147,27 @@ automatically**: tap **Load Saved Snapshot** in the Status section to restore
 it into the active context (if the model is not loaded yet, the button starts
 the saved model first). Automatic per-turn/checkpoint snapshots are controlled
 by **Keep automatic snapshots in memory** in the Server section: on keeps them
-in RAM and reserves memory in the context plan (no disk writes, lost on
-relaunch); off keeps them on disk under `Application Support/PromptSnapshots/`.
+in RAM and reserves memory in the context plan (no per-turn disk writes, lost
+on relaunch); off keeps them on disk under `Application Support/PromptSnapshots/`.
+**Session prefix anchors are always disk-backed** regardless of that toggle:
+they are written once per new session, not per turn, and must survive a
+relaunch to be useful.
 
 The saved config keeps `EngineConfigSpec.promptSnapshotKey` stable across
-relaunch so automatic disk snapshots and manual snapshots still match. A
-same-prompt new session only reuses the automatic snapshot when the system
-prompt, user prompt, skills section and tool schema block still render the same
-leading tokens; a changed system/skills prefix or a conversation-length snapshot
-cannot be partially trimmed on the hybrid model (watch for
-`KV session anchor hit/miss`, `first request session prefix detected`,
-`KV snapshot unusable — prompt prefix changed at token X` or
-`KV snapshot unusable — no snapshot to restore` at INFO). `/compact` handling
-is a documented deferred TODO in `docs/ENGINE.md`, not implemented yet.
+relaunch so automatic disk snapshots, session anchors and manual snapshots
+still match. A new session reuses the anchor when the saved token array is an
+exact prefix of the new system/skills/tool prefix. The anchor is named by the
+first 1,024 tokens and stops 256 tokens before the system-prefix tail, so a
+small trailing change (for example pi adding/removing an MCP `connecting`
+note) still hits: device 2026-12-20, 7,213 → 7,194 prefix tokens; the
+6,957-token anchor is a valid prefix, pending device verification on the new
+build. A change inside the 1,024-token head or before the saved
+boundary still cold-prefills, and a conversation-length snapshot cannot be
+partially trimmed on the hybrid model (watch for `KV session anchor hit/miss`,
+`first request session prefix detected`, `KV snapshot unusable — prompt prefix
+changed at token X` or `KV snapshot unusable — no snapshot to restore` at
+INFO). `/compact` handling is a documented deferred TODO in `docs/ENGINE.md`,
+not implemented yet.
 After an upload, check the status footers / log engine block and tap Save State
 before drawing conclusions from a log — e.g. a build that shows
 `Context reduced to 160512 tokens by the device memory budget (requested 262144)`

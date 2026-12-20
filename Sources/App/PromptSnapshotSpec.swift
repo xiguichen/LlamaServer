@@ -21,8 +21,9 @@ enum PromptSnapshotSpec {
         let blobFileName: String
         let blobBytes: Int64
         let tokens: [Int32]
-        /// SHA-256 of the tokenized system/skills prefix for a session anchor.
-        /// nil for the ordinary per-engine automatic/manual snapshots.
+        /// SHA-256 of the stable head of the tokenized system/skills prefix
+        /// for a session anchor (see `PromptSessionSpec.anchorHeadSHA`). nil
+        /// for the ordinary per-engine automatic/manual snapshots.
         let prefixSHA: String?
         /// Optional format marker for a blob stored as a raw
         /// `llama_state_seq_get_data` payload instead of a
