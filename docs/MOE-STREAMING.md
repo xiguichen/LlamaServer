@@ -60,6 +60,16 @@ gen 9.39 — not a paired A/B. `scripts/bench.py` now parses the `creating
 context` line's `, device expert cache N MB` suffix. Table:
 `docs/PERFORMANCE.md`.
 
+**2026-12-21 (MTP crash):** enabling MTP on the 35B streamed MoE aborted the
+server in `LlamaInference.mirrorPromptChunkIntoDraft` -> `llama_decode` ->
+`llm_graph_input_rs::set_input_rep` on the first prompt mirror. The draft
+context was created with `n_rs_seq = mtpMaxDraft`, but qwen4exp's MTP context
+keeps no recurrent layer: `rs_replay` created `rep_n`/`rep_cols` inputs that
+no node consumed, so they were never allocated and the host-buffer assert
+fired. Upstream creates the draft context with `n_rs_seq = 0`; the fix sets
+that and keeps the ring on the target context only. Next: CI build, device
+recheck with MTP on, then the MTP benchmark.
+
 ## Target
 
 `Qwen/Qwen4-35B-A3B` Q4_K_M: 32.9 GB across 3 shards, 40 MoE layers, 256
@@ -226,7 +236,9 @@ cache path.
    but not used: it must be charged against the budget and measured under
    device pressure first.
 6. **MTP is not validated** on this architecture; the draft context keeps
-   `expert_cache_slots = 0` and `moe_cache_size = 0`.
+   `expert_cache_slots = 0` and `moe_cache_size = 0`. The 2026-12-21 draft
+   `n_rs_seq` crash fix above is awaiting device validation, then the MTP
+   benchmark.
 7. **Other MoE architectures** stay at 0 slots until their slice cost is
    measured; they still stream through the mapping.
 8. **Shard downloads.** One shard URL now pulls the whole set and skips

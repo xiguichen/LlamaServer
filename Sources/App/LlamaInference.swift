@@ -1150,7 +1150,14 @@ final class LlamaInference: @unchecked Sendable {
         ctxParams.swa_full = true
         ctxParams.ctx_type = LLAMA_CONTEXT_TYPE_MTP
         ctxParams.n_outputs_max = UInt32(mtpOutputCount)
-        ctxParams.n_rs_seq = UInt32(max(1, mtpMaxDraft))
+        // The MTP draft context has no recurrent layer (llama.cpp filters
+        // them out for qwen4exp's MTP context), and upstream creates the
+        // draft context with n_rs_seq = 0. A nonzero value turns on
+        // rs_replay here, so the graph creates rep_n/rep_cols replay inputs
+        // that only a recurrent layer consumes; the MTP graph expands only
+        // s_copy, so those tensors stay unallocated and set_input_rep aborts
+        // on the first mirrored prompt decode.
+        ctxParams.n_rs_seq = 0
         ctxParams.ctx_other = target
         Self.applyCacheAndRopeParams(&ctxParams, kvCacheType: kvCacheType, yarnLongContext: yarnLongContext, context: contextSize)
 

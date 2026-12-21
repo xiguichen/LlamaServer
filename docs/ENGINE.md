@@ -287,6 +287,15 @@ draft-mtp `process()`. It is skipped when the draft shares the target's memory
   33.52 MiB CPU at batch 64, down from 1,304.46 + 256.78 MiB at batch 512. The
   cap buys ≈448 MiB but ≈1.1 GiB of fixed MTP-graph workspace remains, which
   is why `KVCacheSpec.contextPlan` reserves the draft compute for MTP.
+- `n_rs_seq` belongs on the **target** context only. Upstream creates the
+  draft context with `n_rs_seq = 0` (`common/speculative.cpp`,
+  `common_fit_apply`), and qwen4exp's MTP context filters out every recurrent
+  layer. Setting it on the draft turns on `rs_replay`, so `build_rs_inp`
+  creates `rep_n`/`rep_cols` inputs that no layer consumes; the MTP graph only
+  expands `s_copy` for allocation, so on the first prompt mirror
+  `set_input_rep` asserts `ggml_backend_buffer_is_host` on an unallocated
+  (null-buffer) input (`SIGABRT`). That was the 2026-12-21 MTP crash; the
+  draft now uses `n_rs_seq = 0` while the target keeps `mtpMaxDraft`.
 
 ### Timings and the stats line
 
