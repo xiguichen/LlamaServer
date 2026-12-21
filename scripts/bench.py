@@ -44,7 +44,7 @@ INSTRUCTION = (
 
 LOAD_RE = re.compile(r"loading model '([^']+)' \(requested ctx (\d+), budget (\d+) MB\)")
 CREATING_RE = re.compile(
-    r"creating context \((\d+) tokens, batch (\d+).*?mtp=(true|false)\)"
+    r"creating context \((\d+) tokens, batch (\d+).*?mtp=(true|false)[^)]*\)"
 )
 MTP_STATE_RE = re.compile(
     r"MTP (enabled|unavailable) \(two-context speculative, n_embd (\d+), "
