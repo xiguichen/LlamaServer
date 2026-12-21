@@ -49,6 +49,17 @@ external split shard is copied to get the canonical filename llama.cpp requires.
 Deleting a linked model removes the link only. Next: CI build + an on-device
 import and relaunch check.
 
+**2026-12-21:** `scripts/bench.py --repeats 2` on `llamaserver-299f1e1`
+(batch 1024, raw disk snapshots, 32-slot 2,160 MB bank at 132,214 context
+q4_0) measured prefill medians 42.2 t/s at 210–220 tokens, 135.1 at 7.5–8k,
+130.4 at 16k, 131.2 at 32k and generation 7.5 / 7.8 / 7.5 / 6.8 t/s. Per
+generated token `llama_decode` is 93–95% of the step (113.5–140.0 ms);
+`gpu-wait` is 7.7–9.1 ms. A partially completed full-bank run (4,051 MB, same
+batch/disk) gave 210 tokens 32.1 t/s / gen 8.12 and 7,567 tokens 120.3 t/s /
+gen 9.39 — not a paired A/B. `scripts/bench.py` now parses the `creating
+context` line's `, device expert cache N MB` suffix. Table:
+`docs/PERFORMANCE.md`.
+
 ## Target
 
 `Qwen/Qwen4-35B-A3B` Q4_K_M: 32.9 GB across 3 shards, 40 MoE layers, 256
@@ -197,8 +208,9 @@ cache path.
    137.7 t/s at 7,567–7,992 — prefill is unchanged by the bank, as expected
    since large batches bypass it. Prefetch OFF (4,051 MB bank, 132,214 context)
    gave 48.5 and 136.1 t/s; the ON/OFF comparison is sequential, so a clean
-   interleaved prefetch pair remains open. Still unmeasured on device: resident
-   set and contexts above 8k tokens (the baseline did not complete 16k/32k).
+   interleaved prefetch pair remains open. Contexts up to 32k at the 32-slot
+   cap were measured 2026-12-21 (see the dated note above); still unmeasured:
+   resident set, and a paired bank-ON/OFF generation A/B at 16k+.
 4. **Prefill at micro-batch 1** on the CPU-slot path. The device cache path
    avoids it; on the CPU path a long prompt may still take minutes. Device logs
    (2026-12-18, build `c57f70b`, device expert cache on) show ~100–114 t/s on

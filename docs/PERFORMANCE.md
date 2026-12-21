@@ -468,6 +468,58 @@ first after the baseline tests and earlier in the thermal sequence, and the
 contexts differ by 70 tokens. All six requests were `finish=length`,
 `reused=0`, with no errors or GPU resets.
 
+### Qwen4-35B-A3B streaming MoE: 32-slot bank, batch 1024, disk snapshots (2026-12-21)
+
+Build `llamaserver-299f1e1` (fork pin `b13143`), `scripts/bench.py --repeats 2
+--max-tokens 128`, one client, app foreground, one thermal sequence (rep 0
+then rep 1). `reused=0` and `finish=length` on every case; no decode failures
+or GPU resets in the log.
+
+| | |
+|---|---|
+| model | `Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf` (40 MoE layers, 256 experts) |
+| context | **132,214** tokens (requested 132,214; budget 7,680 MiB) |
+| KV | q4_0, **5,760 B/token** |
+| batch | 1,024 (`device expert cache 2160 MB`, `holding back 2416 MB`, kv slack 1,937 MB) |
+| expert cache | Device expert cache ON, full expert bank **OFF** (2,160 MB, 32-slot cap), prefetch ON (cap 4) |
+| snapshots | automatic prompt snapshots: **disk** (no in-memory reserve) |
+| MTP / YaRN | off / off |
+| path | plain, all `finish=length`, 128 generated tokens |
+
+| rep | target | prompt | prefill s | prefill t/s | gen s | gen t/s | `gpu-wait` ms | `decode` ms | `wall` ms |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 200 | 210 | 5.28 | 39.8 | 17.56 | 7.3 | 8.2 | 128.8 | 137.2 |
+| 0 | 8000 | 7,567 | 55.81 | **135.6** | 16.68 | 7.7 | 8.1 | 122.1 | 130.3 |
+| 0 | 16000 | 15,960 | 120.43 | 132.5 | 15.52 | 8.2 | 7.7 | 113.5 | 121.2 |
+| 0 | 32000 | 31,960 | 241.00 | 132.6 | 18.51 | 6.9 | 9.0 | 135.5 | 144.6 |
+| 1 | 200 | 220 | 4.94 | 44.6 | 16.77 | 7.6 | 8.4 | 122.4 | 131.0 |
+| 1 | 8000 | 8,013 | 59.49 | 134.7 | 16.32 | 7.8 | 8.2 | 119.3 | 127.5 |
+| 1 | 16000 | 15,967 | 124.48 | 128.3 | 18.83 | 6.8 | 9.1 | 137.9 | 147.1 |
+| 1 | 32000 | 31,959 | 246.33 | 129.7 | 19.10 | 6.7 | 9.1 | 140.0 | 149.2 |
+
+Medians (n=2): prefill **42.2 t/s** at 210–220 tokens, **135.1** at 7.5–8k,
+**130.4** at 16k, **131.2** at 32k; gen **7.5 / 7.8 / 7.5 / 6.8 t/s**.
+
+- **Prefill** is linear after 7.5k at **7.4–7.7 ms/token** (129.7–135.6 t/s). A
+  210–220-token prompt costs 4.94–5.28 s of which the token work is only
+  ~1.6 s: a ~3.5 s fixed cost per cold prompt (a small batch still routes
+  nearly every expert in every layer, so its expert I/O matches a full
+  ubatch). This reproduces the 2026-12-19 32-slot run (46.1 t/s at 210–220;
+  137.7 t/s at 7.5–8k) and the 2026-12-20/21 live agent rates (110–146 t/s on
+  large chunks).
+- **Generation** spends 93–95% of the step in `llama_decode` (113.5–140.0 ms),
+  `gpu-wait` 7.7–9.1 ms (6–7%), `sample` 0.1 ms. The step is flat to ~16k and
+  ~15–25 ms higher at 32k (rep 0: 121.2 → 144.6 ms), and rep 1 runs slower
+  than rep 0 at 16k/32k (16k gen 8.2 → 6.8 t/s): thermal drift within the
+  sweep, not a config effect.
+- **Partial 4,051 MB bank run** (`--label bank4051-b1024-disk`, same build,
+  batch 1024, disk snapshots, single rep, interrupted by the user after case
+  2): 210 tokens prefill 6.54 s (32.1 t/s), gen **8.12 t/s** (`decode`
+  113.9 ms); 7,567 tokens prefill 62.89 s (120.3 t/s), gen **9.39 t/s**
+  (`decode` 97.5 ms). It is **not** a paired A/B — the 2,160 MB run above
+  started ~1 h later after idle. Direction matches 2026-12-19 (bigger bank:
+  faster generation, ~8–12% lower prefill at 8k), not proof.
+
 ### KV cache and prefix reuse
 
 Reuse works, including across the periodic context recreate:
