@@ -91,7 +91,7 @@ the fastest way to re-derive the KV budget.
 
 | Framework | Link | Version we use | Wired in |
 |---|---|---|---|
-| **llama.cpp** | <https://github.com/xiguichen/llama.cpp> | `b13143` (pinned in `.github/workflows/build.yml`) | `scripts/fetch-llama-xcframework.sh` → `vendor/llama.xcframework` (gitignored), linked in `project.yml` |
+| **llama.cpp** | <https://github.com/xiguichen/llama.cpp> | `b13146` (pinned in `.github/workflows/build.yml`) | `scripts/fetch-llama-xcframework.sh` → `vendor/llama.xcframework` (gitignored), linked in `project.yml` |
 | **Telegraph** | <https://github.com/Building42/Telegraph> | SwiftPM `from: "0.30.0"` (no lockfile is committed) | `project.yml` → `packages:` |
 | **XcodeGen** | <https://github.com/yonaskolb/XcodeGen> | whatever `brew install xcodegen` resolves | `.github/workflows/build.yml` → `xcodegen generate` |
 
@@ -113,12 +113,13 @@ The whole engine runs in-process: `import llama`, no separate server binary.
   `llama-<tag>-xcframework.zip` + `.sha256` + `VERSION` assets, then point this
   app at it by setting `LLAMA_TAG=<tag>` (or letting `latest` advance). Do not
   hand-patch the vendored framework; the fork release is the source of truth.
-  The current pin is **`b13143`**, which overlaps MoE staging reads with the
-  previous wave's uploads in half-ring waves on top of `b13142` (contiguous
-  large-batch expert runs, one backend synchronize per pair of waves instead of
-  per piece) and the two GPU-fault fixes (`b13140` teardown, `b13141`
-  staging-slot reuse) (`docs/MOE-STREAMING.md`, *Gaps* 2). Do not lower it
-  below `b13143`.
+  The current pin is **`b13146`**, which makes both MoE caches context-type
+  aware (the target caches the 40 trunk layers, the MTP draft caches only its
+  nextn layer) and skips/crops unused rows in qwen4exp's MTP draft graph, on
+  top of `b13143`'s overlapped half-ring uploads, `b13142`'s contiguous
+  large-batch expert runs, and the two GPU-fault fixes (`b13140` teardown,
+  `b13141` staging-slot reuse) (`docs/MOE-STREAMING.md`, *Gaps* 2). Do not
+  lower it below `b13143`; the MTP cache path needs `b13146`.
 - **Two upstream limits that shaped this codebase** (details in
   `docs/TOOL-CALLS.md` and `docs/MEMORY.md`):
   1. `llama_chat_apply_template` takes **no `tools` parameter**, and the

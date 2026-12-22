@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       llama_tag:
-        description: "Fork release tag with an xcframework.zip asset, or latest (default b13142: MoE cache stream + GPU-fault fixes)"
+        description: "Fork release tag with an xcframework.zip asset, or latest (default b13146: MTP-aware MoE caches + GPU-fault fixes)"
         required: false
-        default: "b13143"
+        default: "b13146"
 
 permissions:
   contents: read
@@ -48,12 +48,12 @@ jobs:
     runs-on: xcode-27
     env:
       LLAMA_REPO: xiguichen/llama.cpp
-      # Pinned: b13143 overlaps MoE staging reads with the previous wave's
-      # uploads (one backend sync per pair of waves) on top of b13142's
-      # large-batch MoE stream and the b13140/b13141 GPU-fault waits
-      # (docs/MOE-STREAMING.md).
+      # Pinned: b13146 makes both MoE caches context-type aware (trunk on
+      # the target, nextn on the MTP draft) and skips/crops unused rows in
+      # qwen4exp's MTP draft graph, on top of b13143's overlapped MoE staging
+      # reads and the b13140/b13141 GPU-fault waits (docs/MOE-STREAMING.md).
       # Override on a manual run via the workflow input above.
-      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'b13143' }}
+      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'b13146' }}
 
     steps:
       - name: Checkout

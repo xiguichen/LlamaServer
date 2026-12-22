@@ -85,9 +85,9 @@ overhead, not the 40-layer `qwen4BytesPerSlot`) and is capped at 32 slots with
 prefetch off.
 The plan is wired into `setupDraftContext` (used by init and
 `recreateContext`), with the draft on the same transport as the target (device
-bank or CPU slots). Next: CI build and device validation — MTP-off output and
-speed parity, draft logits equivalence after the graph crop, and MTP-on
-generation speed with the draft cache.
+bank or CPU slots). The app pins `b13146`. Next: CI build and device
+validation — MTP-off output and speed parity, draft logits equivalence after
+the graph crop, and MTP-on generation speed with the draft cache.
 
 ## Target
 
@@ -179,7 +179,7 @@ experts, 8 active. Fork breakdown (HANDOFF):
    if 2,048 cannot back the desired context. It only applies when the device
    cache is on — with CPU slots `n_ubatch` stays 1. It is in the engine cache
    key (`|largePrefillBatch` only when on, so the default key is unchanged).
-   **Not yet measured on device**; fork release `b13143` is published and
+   **Not yet measured on device**; fork release `b13146` is published and
    pinned. Next: A/B the toggle at 7,567-token prompts on the same context.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested) when MTP is off:
@@ -239,8 +239,9 @@ the target's full-bank ceiling.
      `GGML_ABORT`ed on the `llama.inference.serial` queue. `b13141` waits on
      `ggml_backend_synchronize(backend)` there too, so `llama_decode` returns
      the decode failure and the app recreates the context instead of aborting.
-   `LLAMA_TAG` is pinned to `b13143`, which carries both fixes plus the MoE
-   streaming and half-ring upload changes. **Still
+   `LLAMA_TAG` is pinned to `b13146`, which carries both fixes plus the MoE
+   streaming, half-ring upload, and MTP-aware cache/draft graph changes.
+   **Still
    unverified on a device:** the slot-reuse fix is built by the fork release; a
    device run that survives a GPU reset with the device cache on is the remaining
    step.
@@ -375,5 +376,6 @@ the target's full-bank ceiling.
   teardown; reusing a staging slot during decode still aborted after a GPU
   reset. `b13142` also streams large-batch expert runs in waves with one
   synchronize per wave, and `b13143` overlaps the reads of one half-ring wave
-  with the previous wave's uploads. Do not lower `LLAMA_TAG` below `b13143`.
+  with the previous wave's uploads. Do not lower `LLAMA_TAG` below `b13143`
+  (the MTP MoE cache path needs `b13146`).
 - Add a row to `docs/PERFORMANCE.md` before quoting any device number.
