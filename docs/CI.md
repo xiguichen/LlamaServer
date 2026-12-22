@@ -11,7 +11,11 @@ All jobs run on `xcode-27` (macOS 27 → iOS 27 SDK).
 - CI triggers on `push` to `main` or `master`, and on `pull_request`.
 - Manual runs: `workflow_dispatch` input `llama_tag` (default: `latest`; any fork release tag also works).
 
-### Build job
+### Build job (tests + build)
+
+A single `xcode-27` job: GitHub-hosted macOS runner acquisition has been
+intermittent (15-minute queue timeouts), so one runner runs both the tests and
+the build instead of requesting two macOS runners per push.
 
 1. Checkout repo.
 2. Select latest-stable Xcode.
@@ -20,26 +24,19 @@ All jobs run on `xcode-27` (macOS 27 → iOS 27 SDK).
 5. Cache `vendor/llama.xcframework` keyed by resolved tag + `fetch-llama-xcframework.sh` hash.
 6. Fetch if miss.
 7. Run `xcodegen generate` (project defined in `project.yml`; never edit `.xcodeproj` directly).
-8. `xcodebuild -resolvePackageDependencies`.
-9. Build Release for `iphoneos`, unsigned (`CODE_SIGNING_ALLOWED=NO`).
-10. Package with `scripts/package-ipa.sh` (ad-hoc signature + entitlements).
-11. Upload artifact `LlamaServer-unsigned-ipa`.
-
-### Test job
-
-1. Checkout repo.
-2. Select latest-stable Xcode.
-3. Install `xcodegen` via `brew`.
-4. Run `xcodegen generate`.
-5. `xcodebuild test`:
+8. `xcodebuild test`:
    - `-project LlamaServer.xcodeproj`
    - `-scheme LlamaServerTests`
    - `-sdk iphonesimulator`
    - `-destination 'platform=iOS Simulator,name=iPhone 17'`
    - `-derivedDataPath build`
    - `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ONLY_ACTIVE_ARCH=NO`
+9. `xcodebuild -resolvePackageDependencies`.
+10. Build Release for `iphoneos`, unsigned (`CODE_SIGNING_ALLOWED=NO`).
+11. Package with `scripts/package-ipa.sh` (ad-hoc signature + entitlements).
+12. Upload artifact `LlamaServer-unsigned-ipa`.
 
-The test job must pass before the build job runs.
+The tests must pass before the build steps run.
 
 ## CI notes
 
