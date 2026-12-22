@@ -76,11 +76,17 @@ context caches only the nextn layer), and qwen4exp's `graph_mtp` skips the FFN
 when a draft prompt-mirror batch has no outputs and crops non-output rows
 before the draft decode's FFN/head. The app now plans both caches from one
 leftover KV budget in `ExpertStreamSpec.planMTP`: the target verify batch
-needs at least 24 slots (`(mtpMaxDraft + 1) × 8`), the draft cache needs at
-least 8 slots (~16 MB including the fork's extra-slice overhead, not the
-40-layer `qwen4BytesPerSlot`) and is capped at 32 slots with prefetch off.
-Next: wire the plan into `setupDraftContext`, then CI build and device
-validation.
+needs `(mtpMaxDraft + 1) × 8` = 24 group slices — the device bank shares one
+pool across the 40 trunk layers, so one planned slot (~40 slices) covers it,
+while the CPU-slot path is per layer at ubatch 1 and needs 8 slots; the draft
+cache needs at least 8 slots (~16 MB including the fork's extra-slice
+overhead, not the 40-layer `qwen4BytesPerSlot`) and is capped at 32 slots with
+prefetch off.
+The plan is wired into `setupDraftContext` (used by init and
+`recreateContext`), with the draft on the same transport as the target (device
+bank or CPU slots). Next: CI build and device validation — MTP-off output and
+speed parity, draft logits equivalence after the graph crop, and MTP-on
+generation speed with the draft cache.
 
 ## Target
 
@@ -125,7 +131,18 @@ experts, 8 active. Fork breakdown (HANDOFF):
    budget: 50 slots ≈ 3.54 GB, ~8 MiB slack). Off is the default and keeps the
    measured 32-slot cap; the CPU-slot path always keeps it. The context is
    granted first and is never shrunk to buy cache. The same slots/prefetch are
-   set on every `recreateContext()`.
+   set on every `recreateContext()`. With MTP on, `ExpertStreamSpec.planMTP`
+   sizes both caches from that leftover budget with one 256 MB safety margin:
+   the target verify batch needs `(mtpMaxDraft + 1) × 8` = 24 fork group
+   slices. The device bank shares one pool across the 40 trunk layers, so one
+   planned slot buys ~40 slices and covers the batch; the CPU-slot path is per
+   layer at ubatch 1 and needs 8 slots per layer. Below that target floor the
+   target cache is disabled. The draft context gets its own cache for its
+   nextn layer(s) — at least 8 slots at ~1.77 MB/slot (~16 MB with the fork's
+   extra-slice overhead), capped at 32 with prefetch off. The draft minimum is
+   held back before the target's full-bank ceiling, and the draft uses the
+   target's transport (device bank or CPU slots). MTP off keeps the original
+   single-cache plan unchanged.
 7. **Micro-batch**: with slots on, `n_ubatch = 1`. The fork `GGML_ABORT`s when
    one layer sees more distinct experts in a micro-batch than the cache holds
    (8 active × N tokens > 32 at N = 5), so prompt prefill decodes one token per
@@ -163,10 +180,14 @@ experts, 8 active. Fork breakdown (HANDOFF):
    **Not yet measured on device**; fork release `b13143` is published and
    pinned. Next: A/B the toggle at 7,567-token prompts on the same context.
 
-Slot sizing is `ExpertStreamSpec.plan` (pure, tested): leftover KV after
-context and safety, divided by the per-slot cost (40 layers × 1.77 MB);
-`ExpertStreamSpec.slotCap` gates the opt-in full-bank ceiling to the device
-cache path.
+Slot sizing is `ExpertStreamSpec.plan` (pure, tested) when MTP is off:
+leftover KV after context and safety, divided by the per-slot cost (40 layers ×
+1.77 MB); `ExpertStreamSpec.slotCap` gates the opt-in full-bank ceiling to the
+device cache path. With MTP on, `ExpertStreamSpec.planMTP` applies the target
+verify floor (one planned slot on the shared device bank, or 8 per-layer slots
+on the CPU path at ubatch 1) and funds the separate nextn-layer draft cache
+(1.77 MB/slot, 8-slot floor, 32-slot cap) from the same leftover budget before
+the target's full-bank ceiling.
 
 ## Measured on the fork (Linux, not this device)
 
@@ -247,10 +268,13 @@ cache path.
 5. **Dense weights stay mapped.** `MMAP_RESIDENT` (3.1 GB private) is documented
    but not used: it must be charged against the budget and measured under
    device pressure first.
-6. **MTP is not validated** on this architecture; the draft context keeps
-   `expert_cache_slots = 0` and `moe_cache_size = 0`. The 2026-12-21 draft
-   `n_rs_seq` crash fix above is awaiting device validation, then the MTP
-   benchmark.
+6. **MTP is wired but not validated** on this architecture. The 2026-12-22
+   changes size and pass a separate draft cache (≥8 slots, one nextn layer,
+   prefetch off) and apply the target verify floor (24 fork group slices: one
+   planned slot on the shared device bank, 8 per-layer slots on the CPU path);
+   fork `b13146` adds the context-type layer filter and the draft graph
+   skip/crop. The 2026-12-21 `n_rs_seq` crash fix, the new draft cache, and
+   MTP-off parity are awaiting device validation, then the MTP benchmark.
 7. **Other MoE architectures** stay at 0 slots until their slice cost is
    measured; they still stream through the mapping.
 8. **Shard downloads.** One shard URL now pulls the whole set and skips
@@ -288,7 +312,9 @@ cache path.
 3. For the Metal path, enable *Device expert cache (MoE)* before starting. The
    log should then show `expert cache: device … MB in a Metal bank), prefetch
    …` and `creating context (… device expert cache …)`, and **not** `expert
-   slots`. Leave it off to compare against the CPU-slot path. *Full expert
+   slots`. With MTP on, the expert cache line also logs `draft N slots/nextn
+   layer (~M MB)` and the creating-context line the draft cache suffix. Leave
+   it off to compare against the CPU-slot path. *Full expert
    bank (MoE, device cache only)* lifts the 32-slot cap on that bank to spend
    all leftover KV budget (log shows the larger device MB); leave it off for
    the measured 32-slot baseline. *Expert read-ahead
@@ -335,6 +361,11 @@ cache path.
   security-scoped bookmarks in `Application Support/ModelReferences`.
 - The CPU slot cache and the device cache never run at once: the device cache
   uses the slot budget and the CPU slots stay 0.
+- **The MTP draft cache is a separate group**, sized for the nextn layer(s)
+  (~1.77 MB/slot on qwen4exp, at least 8 slots, prefetch off), never charged the
+  40-layer slot cost. The target verify batch needs 24 fork group slices when
+  MTP is on: one planned slot on the shared device bank, or 8 per-layer slots
+  on the CPU path at ubatch 1.
 - **A device-cache context must be freed, and its reader waited out on the
   backend.** `b13141` does both: teardown and slot reuse (`take_slot`)
   synchronize the backend (early return in the error state), and

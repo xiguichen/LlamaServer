@@ -188,6 +188,16 @@ final class LlamaInference: @unchecked Sendable {
     /// once. Opt-in until the iOS path has been measured on a device.
     private(set) var expertCacheBytes = 0
 
+    /// Draft context's expert cache, sized with the target cache by
+    /// `ExpertStreamSpec.planMTP` when MTP is on. The draft context runs only
+    /// its nextn layer(s), so this is a separate tiny group (~1.77 MB/slot),
+    /// on the same transport as the target: either CPU slots here or a device
+    /// bank in `draftExpertCacheBytes`, never both. Prefetch stays off: one
+    /// nextn layer has no successor to read ahead. Preserved across
+    /// `recreateContext()` by `setupDraftContext`.
+    private var draftExpertCacheSlots = 0
+    private var draftExpertCacheBytes = 0
+
     /// Whether the expert cache prefetches layer l+1 while layer l computes.
     private var expertPrefetch = false
 
@@ -765,31 +775,70 @@ final class LlamaInference: @unchecked Sendable {
         var plannedExpertPrefetch = false
         var plannedExpertPrefetchCap = 0
         var plannedExpertCacheBytes = 0
+        var plannedDraftExpertSlots = 0
+        var plannedDraftExpertCacheBytes = 0
         // A streamed MoE can spend what the context does not need on expert
         // slots. Size them *after* the context is granted, then hold the cache
         // back from the plan: the context never shrinks to buy cache. Only the
         // architecture with a measured slice size gets a cache; without one the
         // model still runs, just with every active expert read from the mapping.
         if streamExperts, Self.ggufMeta(loadedModel, key: "general.architecture") == "qwen4exp" {
-            let cache = ExpertStreamSpec.plan(
-                kvBudgetBytes: plan.bindingKvBudgetBytes,
-                contextBytes: plan.contextSize * (chargedBytesPerToken + snapshotBytesPerToken),
-                bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
-                maxSlots: ExpertStreamSpec.slotCap(
+            let maxSlots = ExpertStreamSpec.slotCap(
+                deviceCache: deviceExpertCache,
+                fullExpertBank: fullExpertBank,
+                expertCount: expertCount)
+            let contextBytes = plan.contextSize * (chargedBytesPerToken + snapshotBytesPerToken)
+            let cache: ExpertStreamSpec.Plan
+            let draftSlots: Int
+            let draftBytes: Int
+            let reserveBytes: Int
+            if useMtp {
+                // MTP runs a second context for the nextn layer(s): the target
+                // verify batch needs (mtpMaxDraft + 1) * 8 group slices (one
+                // planned slot on the shared device bank, 8 per-layer slots on
+                // the CPU path at ubatch 1), and the draft needs its own small
+                // cache or it re-reads 1.77 MB per active expert from the
+                // mapping on every draft step. Both come out of the same
+                // leftover KV with one safety margin; planMTP keeps the draft
+                // minimum from being consumed by a full-bank target.
+                let mtp = ExpertStreamSpec.planMTP(
+                    kvBudgetBytes: plan.bindingKvBudgetBytes,
+                    contextBytes: contextBytes,
+                    maxDraft: mtpMaxDraft,
                     deviceCache: deviceExpertCache,
-                    fullExpertBank: fullExpertBank,
-                    expertCount: expertCount),
-                prefetch: useExpertPrefetch)
-            if cache.slots > 0 {
+                    targetMaxSlots: maxSlots,
+                    prefetch: useExpertPrefetch)
+                cache = mtp.target
+                draftSlots = mtp.draftSlots
+                draftBytes = mtp.draftCacheBytes
+                reserveBytes = mtp.reserveBytes
+            } else {
+                // MTP off keeps the original single-cache policy unchanged.
+                cache = ExpertStreamSpec.plan(
+                    kvBudgetBytes: plan.bindingKvBudgetBytes,
+                    contextBytes: contextBytes,
+                    bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
+                    maxSlots: maxSlots,
+                    prefetch: useExpertPrefetch)
+                draftSlots = 0
+                draftBytes = 0
+                reserveBytes = cache.reserveBytes
+            }
+            if reserveBytes > 0 {
                 plan = KVCacheSpec.contextPlan(
                     budgetBytes: budget,
                     modelBytes: planModelBytes,
                     chargedBytesPerToken: chargedBytesPerToken,
                     desiredContext: effective,
                     useMtp: useMtp,
-                    extraReserveBytes: cache.reserveBytes,
+                    extraReserveBytes: reserveBytes,
                     largePrefillBatch: useLargeBatch,
                     snapshotBytesPerToken: snapshotBytesPerToken)
+            }
+            let draftNote = draftSlots > 0
+                ? ", draft \(draftSlots) slots/nextn layer (~\(draftBytes / (1024 * 1024)) MB)"
+                : ""
+            if cache.slots > 0 {
                 if deviceExpertCache {
                     // The same budget, spent on the device bank instead of CPU
                     // slots: the fork's MoE cache uploads the selected experts
@@ -800,13 +849,26 @@ final class LlamaInference: @unchecked Sendable {
                     plannedExpertPrefetch = cache.prefetch
                     plannedExpertPrefetchCap = cache.slots
                     FileLogger.shared.info(
-                        "expert cache: device (\(cache.cacheBytes / (1024 * 1024)) MB in a Metal bank), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots))), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
+                        "expert cache: device (\(cache.cacheBytes / (1024 * 1024)) MB in a Metal bank), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots)))\(draftNote), holding back \(reserveBytes / (1024 * 1024)) MB")
                 } else {
                     plannedExpertSlots = cache.slots
                     plannedExpertPrefetch = cache.prefetch
                     plannedExpertPrefetchCap = cache.slots
                     FileLogger.shared.info(
-                        "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots))), holding back \(cache.reserveBytes / (1024 * 1024)) MB")
+                        "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots)))\(draftNote), holding back \(reserveBytes / (1024 * 1024)) MB")
+                }
+            }
+            if draftSlots > 0 {
+                if deviceExpertCache {
+                    // `draftBytes` includes the fork's extra-slice bank
+                    // overhead, so its budget split keeps every planned slot.
+                    plannedDraftExpertCacheBytes = draftBytes
+                } else {
+                    plannedDraftExpertSlots = draftSlots
+                }
+                if cache.slots == 0 {
+                    FileLogger.shared.info(
+                        "expert cache: target off, draft \(draftSlots) slots/nextn layer (~\(draftBytes / (1024 * 1024)) MB), prefetch off, holding back \(reserveBytes / (1024 * 1024)) MB")
                 }
             }
         }
@@ -815,6 +877,8 @@ final class LlamaInference: @unchecked Sendable {
         expertPrefetch = plannedExpertPrefetch
         expertPrefetchCap = plannedExpertPrefetchCap
         expertCacheBytes = plannedExpertCacheBytes
+        draftExpertCacheSlots = plannedDraftExpertSlots
+        draftExpertCacheBytes = plannedDraftExpertCacheBytes
         let kvBudget = plan.bindingKvBudgetBytes
         let bindingComputeBytes = plan.systemCap < plan.processCap
             ? plan.systemComputeBytes : plan.computeReserveBytes
@@ -987,10 +1051,15 @@ final class LlamaInference: @unchecked Sendable {
             : expertCacheSlots > 0
             ? ", expert slots \(expertCacheSlots)/layer ubatch 1 (prefill is per-token; see ExpertStreamSpec)"
             : ""
+        let draftExpertNote = draftExpertCacheBytes > 0
+            ? ", device draft expert cache \(draftExpertCacheBytes / (1024 * 1024)) MB"
+            : draftExpertCacheSlots > 0
+            ? ", draft expert slots \(draftExpertCacheSlots)/nextn layer"
+            : ""
         let snapshotNote = inMemorySnapshot
             ? ", in-memory snapshot reserve ~\(snapshotReserveAtContext / (1024 * 1024)) MB"
             : ""
-        FileLogger.shared.info("creating context (\(effective) tokens, batch \(batchSize) [fast prefill \(fastPrefill), kv slack \(kvSlack / (1024 * 1024)) MB]\(snapshotNote), swa_window \(nSwa), swa_full on, mtp=\(wantMtp)\(expertNote)) for '\(self.modelName)'")
+        FileLogger.shared.info("creating context (\(effective) tokens, batch \(batchSize) [fast prefill \(fastPrefill), kv slack \(kvSlack / (1024 * 1024)) MB]\(snapshotNote), swa_window \(nSwa), swa_full on, mtp=\(wantMtp)\(expertNote)\(draftExpertNote)) for '\(self.modelName)'")
         guard let ctx = llama_init_from_model(loadedModel, ctxParams) else {
             FileLogger.shared.error("context creation returned NULL (ctx=\(effective), batch=\(batchSize))")
             let ctxMem = ByteCountFormatter.string(fromByteCount: Int64(chargedBytesPerToken * effective), countStyle: .memory)
@@ -1159,6 +1228,27 @@ final class LlamaInference: @unchecked Sendable {
         // on the first mirrored prompt decode.
         ctxParams.n_rs_seq = 0
         ctxParams.ctx_other = target
+        // Draft expert cache: the MTP context runs only the nextn layer(s), so
+        // its group is sized separately (~1.77 MB/slot on qwen4exp, at least
+        // 8 slots) and uses the same transport as the target. Prefetch is off:
+        // a single nextn layer has no successor layer to read ahead into.
+        if draftExpertCacheBytes > 0 {
+            ctxParams.expert_cache_slots = 0
+            ctxParams.expert_prefetch = false
+            ctxParams.expert_prefetch_cap = 0
+            ctxParams.moe_cache_size = draftExpertCacheBytes
+            ctxParams.moe_cache_cpu_share = 0
+            ctxParams.moe_cache_prefetch = false
+            ctxParams.moe_cache_prefetch_cap = 0
+        } else if draftExpertCacheSlots > 0 {
+            ctxParams.expert_cache_slots = Int32(draftExpertCacheSlots)
+            ctxParams.expert_prefetch = false
+            ctxParams.expert_prefetch_cap = 0
+            ctxParams.moe_cache_size = 0
+            ctxParams.moe_cache_cpu_share = 0
+            ctxParams.moe_cache_prefetch = false
+            ctxParams.moe_cache_prefetch_cap = 0
+        }
         Self.applyCacheAndRopeParams(&ctxParams, kvCacheType: kvCacheType, yarnLongContext: yarnLongContext, context: contextSize)
 
         draftResidentTokens = []

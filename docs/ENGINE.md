@@ -296,6 +296,22 @@ draft-mtp `process()`. It is skipped when the draft shares the target's memory
   `set_input_rep` asserts `ggml_backend_buffer_is_host` on an unallocated
   (null-buffer) input (`SIGABRT`). That was the 2026-12-21 MTP crash; the
   draft now uses `n_rs_seq = 0` while the target keeps `mtpMaxDraft`.
+- **Draft expert cache.** On a streamed qwen4exp model, `ExpertStreamSpec.planMTP`
+  sizes the target and draft MoE caches together from leftover KV with one
+  safety margin: the target verify batch `[idLast] + drafts` (3 rows × 8
+  experts) needs 24 fork group slices. The device bank shares one pool across
+  the 40 trunk layers, so one planned slot (~40 slices) covers it; the CPU-slot
+  path is per layer at ubatch 1 and needs 8 slots per layer. The draft
+  context's one nextn layer needs its own group (at least 8 slots, ~1.77
+  MB/slot, 32-slot cap, prefetch off) or every draft step reads its experts
+  from the mapping. The draft minimum is held back before the target's
+  full-bank ceiling, and `setupDraftContext` passes it on the target's
+  transport (device bank or CPU slots); `recreateContext()` reuses the stored
+  values. Fork `b13146` makes both caches context-type aware (only nextn layers
+  on an MTP context) and has `graph_mtp` skip FFN for prompt-mirror rows
+  (`n_outputs == 0`) and crop non-output seed rows before the draft decode FFN,
+  so 8 draft slots suffice for the one output row. MTP off keeps the original
+  `ExpertStreamSpec.plan` policy unchanged.
 
 ### Timings and the stats line
 
