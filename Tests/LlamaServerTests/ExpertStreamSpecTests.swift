@@ -11,9 +11,165 @@ final class ExpertStreamSpecTests: XCTestCase {
     func testQwen4SlotIsTheForkCalibration() {
         // 40 MoE layers x 1.77 MB per expert slice (Qwen4-35B-A3B Q4_K_M);
         // the fork records 16 slots ~= 1.1 GB.
+        XCTAssertEqual(ExpertStreamSpec.qwen4BytesPerLayerSlot, 1_770_000)
         XCTAssertEqual(ExpertStreamSpec.qwen4BytesPerSlot, 40 * 1_770_000)
         XCTAssertEqual(ExpertStreamSpec.maxSlots, 32)
         XCTAssertEqual(ExpertStreamSpec.prefetchCap, 4)
+    }
+
+    func testDraftCacheSizingIsOneNextnLayer() {
+        // The draft context runs one nextn layer, not the 40 trunk layers: a
+        // draft slot costs 1/40 of qwen4BytesPerSlot. The fork rejects a group
+        // below n_expert_used = 8 ("too small to hold the experts of one
+        // token"), and its bank needs one extra slice + alignment overhead.
+        XCTAssertEqual(ExpertStreamSpec.qwen4ExpertsPerToken, 8)
+        XCTAssertEqual(ExpertStreamSpec.qwen4DraftMinSlots, 8)
+        XCTAssertEqual(ExpertStreamSpec.qwen4DraftOverheadBytes,
+                       ExpertStreamSpec.qwen4BytesPerLayerSlot + 64 * 1024)
+        let oneSlot = ExpertStreamSpec.draftCacheBytes(slots: 1)
+        XCTAssertEqual(oneSlot,
+                       1 * ExpertStreamSpec.qwen4BytesPerLayerSlot
+                       + ExpertStreamSpec.qwen4DraftOverheadBytes)
+        XCTAssertEqual(ExpertStreamSpec.draftCacheBytes(slots: 0), 0)
+        XCTAssertEqual(ExpertStreamSpec.draftCacheBytes(slots: 8),
+                       8 * ExpertStreamSpec.qwen4BytesPerLayerSlot
+                       + ExpertStreamSpec.qwen4DraftOverheadBytes)
+
+        // One byte short of the 8-slot floor means no draft cache.
+        let floorBytes = ExpertStreamSpec.draftCacheBytes(slots: 8)
+        XCTAssertEqual(ExpertStreamSpec.draftSlots(budgetBytes: floorBytes - 1), 0)
+        XCTAssertEqual(ExpertStreamSpec.draftSlots(budgetBytes: floorBytes), 8)
+        XCTAssertEqual(ExpertStreamSpec.draftSlots(budgetBytes: 100 * GiB),
+                       ExpertStreamSpec.maxSlots)
+        XCTAssertEqual(ExpertStreamSpec.draftSlots(budgetBytes: floorBytes, maxSlots: 8), 8)
+        XCTAssertEqual(ExpertStreamSpec.draftSlots(budgetBytes: 100 * GiB, maxSlots: 4), 0,
+                       "a cap below the floor cannot fund a valid draft group")
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 8),
+                       ExpertStreamSpec.prefetchCap)
+    }
+
+    func testTargetMTPFloorCoversTheVerifyBatch() {
+        // Target verify decodes [idLast] + maxDraft drafts in one batch; each
+        // row selects 8 experts, and llama_moe_cache skips a cached layer when
+        // n_tokens * n_expert_used > slots.
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 0), 8)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 1), 16)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 2), 24)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 3), 32)
+
+        // A plan below the floor funds nothing and charges no reserve; exactly
+        // the floor is accepted. A 0-slot cache must not charge safety bytes.
+        let context = 1 * GiB
+        let cost = ExpertStreamSpec.qwen4BytesPerSlot
+        let floorLeft = 24 * cost
+        let short = ExpertStreamSpec.plan(
+            kvBudgetBytes: context + ExpertStreamSpec.safetyBytes + floorLeft - 1,
+            contextBytes: context,
+            bytesPerSlot: cost,
+            minSlots: 24)
+        XCTAssertEqual(short.slots, 0)
+        XCTAssertEqual(short.reserveBytes, 0)
+        let exact = ExpertStreamSpec.plan(
+            kvBudgetBytes: context + ExpertStreamSpec.safetyBytes + floorLeft,
+            contextBytes: context,
+            bytesPerSlot: cost,
+            minSlots: 24)
+        XCTAssertEqual(exact.slots, 24)
+        XCTAssertEqual(exact.reserveBytes,
+                       24 * cost + ExpertStreamSpec.safetyBytes)
+    }
+
+    func testMTPOffPlanIsUnchangedByTheFloorArgument() {
+        // MTP off keeps the old single-cache policy exactly: a tight leftover
+        // that buys 10 slots still buys 10 slots (no 24-slot MTP floor).
+        let context = 2 * GiB
+        let budget = context + ExpertStreamSpec.safetyBytes
+            + 10 * ExpertStreamSpec.qwen4BytesPerSlot
+        let old = ExpertStreamSpec.plan(kvBudgetBytes: budget,
+                                        contextBytes: context,
+                                        bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot)
+        let new = ExpertStreamSpec.plan(kvBudgetBytes: budget,
+                                        contextBytes: context,
+                                        bytesPerSlot: ExpertStreamSpec.qwen4BytesPerSlot,
+                                        minSlots: 0)
+        XCTAssertEqual(old, new)
+        XCTAssertEqual(old.slots, 10)
+    }
+
+    func testMTPPlanFundsBothCachesFromOneSafetyMargin() {
+        let context = 1 * GiB
+        let targetCost = ExpertStreamSpec.qwen4BytesPerSlot
+        // Enough for the 32-slot target cap, the 32-slot draft cap, and slack.
+        let budget = context + ExpertStreamSpec.safetyBytes
+            + 32 * targetCost
+            + ExpertStreamSpec.draftCacheBytes(slots: 32)
+            + 10 * MiB
+        let plan = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: budget, contextBytes: context, maxDraft: 2)
+        XCTAssertEqual(plan.target.slots, 32)
+        XCTAssertEqual(plan.draftSlots, 32)
+        XCTAssertEqual(plan.draftCacheBytes,
+                       ExpertStreamSpec.draftCacheBytes(slots: 32))
+        XCTAssertEqual(plan.reserveBytes,
+                       plan.target.cacheBytes + plan.draftCacheBytes
+                       + ExpertStreamSpec.safetyBytes)
+        XCTAssertLessThanOrEqual(plan.reserveBytes, budget - context)
+        XCTAssertTrue(plan.target.prefetch)
+
+        // Full-bank target cap: the draft minimum is still held back, so a
+        // 256-slot target bank cannot consume the draft's cache.
+        let fullBudget = context + ExpertStreamSpec.safetyBytes
+            + 50 * targetCost + ExpertStreamSpec.draftCacheBytes(slots: 8)
+        let full = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: fullBudget, contextBytes: context, maxDraft: 2,
+            targetMaxSlots: 256)
+        XCTAssertEqual(full.target.slots, 50)
+        XCTAssertEqual(full.draftSlots, 8)
+        XCTAssertEqual(full.reserveBytes,
+                       full.target.cacheBytes + full.draftCacheBytes
+                       + ExpertStreamSpec.safetyBytes)
+        XCTAssertLessThanOrEqual(full.reserveBytes, fullBudget - context)
+    }
+
+    func testMTPPlanTargetFloorWinsWhenBothMinimumsDoNotFit() {
+        let context = 1 * GiB
+        let targetCost = ExpertStreamSpec.qwen4BytesPerSlot
+        // Exactly 24 target slots: enough for the MTP verify floor, but not
+        // also for the draft minimum. Fund the target; draft stays off.
+        let budget = context + ExpertStreamSpec.safetyBytes + 24 * targetCost
+        let plan = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: budget, contextBytes: context, maxDraft: 2)
+        XCTAssertEqual(plan.target.slots, 24)
+        XCTAssertEqual(plan.draftSlots, 0)
+        XCTAssertEqual(plan.draftCacheBytes, 0)
+        XCTAssertEqual(plan.reserveBytes,
+                       24 * targetCost + ExpertStreamSpec.safetyBytes)
+    }
+
+    func testMTPPlanUsesDraftOnlyWhenTheTargetFloorCannotFit() {
+        let context = 1 * GiB
+        let draftMin = ExpertStreamSpec.draftCacheBytes(slots: 8)
+        let budget = context + ExpertStreamSpec.safetyBytes + draftMin
+        let plan = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: budget, contextBytes: context, maxDraft: 2)
+        XCTAssertEqual(plan.target.slots, 0)
+        XCTAssertEqual(plan.target.reserveBytes, 0)
+        XCTAssertEqual(plan.draftSlots, 8)
+        XCTAssertEqual(plan.draftCacheBytes, draftMin)
+        XCTAssertEqual(plan.reserveBytes,
+                       draftMin + ExpertStreamSpec.safetyBytes)
+    }
+
+    func testMTPPlanEmptyLeftoverChargesNothing() {
+        let context = 1 * GiB
+        let plan = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: context + ExpertStreamSpec.safetyBytes - 1,
+            contextBytes: context, maxDraft: 2)
+        XCTAssertEqual(plan.target.slots, 0)
+        XCTAssertEqual(plan.draftSlots, 0)
+        XCTAssertEqual(plan.draftCacheBytes, 0)
+        XCTAssertEqual(plan.reserveBytes, 0)
+        XCTAssertFalse(plan.target.prefetch)
     }
 
     func testCacheOnlyTakesWhatTheContextDoesNotNeed() {
@@ -180,5 +336,37 @@ final class ExpertStreamSpecTests: XCTestCase {
                        "the cache must not shrink the granted context")
         XCTAssertEqual(final.extraReserveBytes, cache.reserveBytes)
         XCTAssertGreaterThanOrEqual(final.bindingKvBudgetBytes, 262_144 * bpt)
+    }
+
+    func testMTPPlanReserveFitsBesideTheGrantedContext() {
+        // App flow with MTP on: plan the context with the target + draft KV
+        // charge, size both caches from the leftover, then re-plan with the
+        // combined reserve. The context is granted first and must not shrink.
+        let budget = 8_053_063_680
+        let bpt = 10_368
+        let desired = 131_072
+        let first = KVCacheSpec.contextPlan(
+            budgetBytes: budget, modelBytes: 0,
+            chargedBytesPerToken: bpt,
+            desiredContext: desired, useMtp: true)
+        XCTAssertEqual(first.contextSize, desired)
+        let contextBytes = first.contextSize * bpt
+        let mtp = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: first.bindingKvBudgetBytes,
+            contextBytes: contextBytes,
+            maxDraft: 2)
+        XCTAssertGreaterThanOrEqual(mtp.target.slots, 24)
+        XCTAssertGreaterThanOrEqual(mtp.draftSlots, 8)
+        XCTAssertLessThanOrEqual(mtp.reserveBytes,
+                                 first.bindingKvBudgetBytes - contextBytes)
+
+        let final = KVCacheSpec.contextPlan(
+            budgetBytes: budget, modelBytes: 0,
+            chargedBytesPerToken: bpt,
+            desiredContext: desired, useMtp: true,
+            extraReserveBytes: mtp.reserveBytes)
+        XCTAssertEqual(final.contextSize, desired)
+        XCTAssertEqual(final.extraReserveBytes, mtp.reserveBytes)
+        XCTAssertGreaterThanOrEqual(final.bindingKvBudgetBytes, contextBytes)
     }
 }

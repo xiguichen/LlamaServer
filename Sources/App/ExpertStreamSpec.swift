@@ -57,8 +57,137 @@ enum ExpertStreamSpec {
         modelBytes > 0 && modelBytes > physicalRAM
     }
 
+    /// One MoE layer's expert slice (gate + up + down) for Qwen4-35B-A3B
+    /// Q4_K_M: ~18.12 GB / 40 layers / 256 experts.
+    static let qwen4BytesPerLayerSlot = 1_770_000
+
     /// 40 MoE layers × 1.77 MB per expert slice (Qwen4-35B-A3B Q4_K_M).
-    static let qwen4BytesPerSlot = 40 * 1_770_000
+    static let qwen4BytesPerSlot = 40 * qwen4BytesPerLayerSlot
+
+    /// Experts selected per token. A cache group with fewer slots than this
+    /// is rejected by the fork (`llama_moe_cache`: "too small to hold the
+    /// experts of one token"); the MTP draft context runs one nextn layer.
+    static let qwen4ExpertsPerToken = 8
+
+    /// Minimum slots the MTP draft cache needs: a draft decode crops the MTP
+    /// graph to the one output row, and that row's FFN selects
+    /// `qwen4ExpertsPerToken` experts. The fork rejects a smaller group.
+    static let qwen4DraftMinSlots = qwen4ExpertsPerToken
+
+    /// The fork's bank also stores one extra slot after the usable ones (CUDA
+    /// MMQ reads past the last expert) plus alignment padding and scales. One
+    /// extra slice plus a small pad covers a single-layer MTP draft group.
+    static let qwen4DraftOverheadBytes = qwen4BytesPerLayerSlot + 64 * 1024
+
+    /// Bytes for a draft-context cache of `slots` per nextn layer (one layer
+    /// on qwen4exp), including the single-layer group overhead. Zero when off.
+    static func draftCacheBytes(slots: Int,
+                                bytesPerSlot: Int = qwen4BytesPerLayerSlot,
+                                overheadBytes: Int = qwen4DraftOverheadBytes) -> Int {
+        guard slots > 0 else { return 0 }
+        return slots * max(0, bytesPerSlot) + max(0, overheadBytes)
+    }
+
+    /// Largest draft-cache slot count that fits `budgetBytes`, clamped to
+    /// `[minSlots, maxSlots]`. Zero when even `minSlots` does not fit: the
+    /// fork would reject a smaller group as too small for one token.
+    static func draftSlots(budgetBytes: Int,
+                           minSlots: Int = qwen4DraftMinSlots,
+                           maxSlots: Int = maxSlots,
+                           bytesPerSlot: Int = qwen4BytesPerLayerSlot,
+                           overheadBytes: Int = qwen4DraftOverheadBytes) -> Int {
+        let floor = max(0, minSlots)
+        let cap = max(0, maxSlots)
+        let cost = max(0, bytesPerSlot)
+        guard cost > 0, cap >= floor else { return 0 }
+        let available = max(0, budgetBytes) - max(0, overheadBytes)
+        guard available >= 0 else { return 0 }
+        let affordable = available / cost
+        guard affordable >= floor else { return 0 }
+        return min(cap, affordable)
+    }
+
+    /// Target-context slots an MTP verify batch needs: `maxDraft + 1` rows
+    /// (the last real token plus the drafts) each select up to
+    /// `qwen4ExpertsPerToken` experts, and `llama_moe_cache` skips a cached
+    /// layer when `n_tokens * n_expert_used` exceeds its slots.
+    static func mtpTargetMinSlots(maxDraft: Int,
+                                  expertsPerToken: Int = qwen4ExpertsPerToken) -> Int {
+        (max(0, maxDraft) + 1) * max(1, expertsPerToken)
+    }
+
+    struct MTPPlan: Equatable {
+        /// Target context's cache (trunk layers). Zero slots when the leftover
+        /// cannot fund `mtpTargetMinSlots`.
+        let target: Plan
+        /// Draft context's cache: one nextn layer on qwen4exp. Zero when the
+        /// leftover cannot fund `qwen4DraftMinSlots`.
+        let draftSlots: Int
+        let draftCacheBytes: Int
+        /// Target + draft caches plus one `safetyBytes` margin when either is
+        /// enabled. This is what the context plan subtracts.
+        let reserveBytes: Int
+    }
+
+    /// Sizes both caches of a streamed qwen4exp model when MTP is on.
+    ///
+    /// Both come out of the same leftover KV after the context and one safety
+    /// margin. The target cache must reach `mtpTargetMinSlots` to cover the
+    /// verify batch; the draft cache must reach `qwen4DraftMinSlots` or
+    /// `llama_moe_cache` rejects it as too small for one token. The draft
+    /// minimum is held back only when the target can still meet its floor;
+    /// otherwise the target is funded first and the draft gets what remains.
+    /// The draft's prefetch is always off: it caches one nextn layer with no
+    /// successor to read ahead.
+    static func planMTP(kvBudgetBytes: Int,
+                        contextBytes: Int,
+                        maxDraft: Int,
+                        targetMaxSlots: Int = maxSlots,
+                        draftMaxSlots: Int = maxSlots,
+                        targetBytesPerSlot: Int = qwen4BytesPerSlot,
+                        draftBytesPerSlot: Int = qwen4BytesPerLayerSlot,
+                        draftOverheadBytes: Int = qwen4DraftOverheadBytes,
+                        safetyBytes: Int = safetyBytes,
+                        prefetch: Bool = true) -> MTPPlan {
+        let budget = max(0, kvBudgetBytes)
+        let context = max(0, contextBytes)
+        let safety = max(0, safetyBytes)
+        let left = max(0, budget - context - safety)
+        let targetMin = mtpTargetMinSlots(maxDraft: maxDraft)
+        let draftMin = qwen4DraftMinSlots
+        let draftMinBytes = draftCacheBytes(slots: draftMin,
+                                            bytesPerSlot: draftBytesPerSlot,
+                                            overheadBytes: draftOverheadBytes)
+        let targetCost = max(0, targetBytesPerSlot)
+        let targetFloorBytes = targetCost > 0 ? targetMin * targetCost : 0
+        let reservedDraft = draftMinBytes > 0 && left >= targetFloorBytes + draftMinBytes
+            ? draftMinBytes : 0
+        let targetBudget = max(0, left - reservedDraft)
+        let targetPlan = plan(
+            kvBudgetBytes: context + safety + targetBudget,
+            contextBytes: context,
+            bytesPerSlot: targetBytesPerSlot,
+            maxSlots: targetMaxSlots,
+            minSlots: targetMin,
+            safetyBytes: safety,
+            prefetch: prefetch)
+        let remaining = max(0, left - targetPlan.cacheBytes)
+        let draftCount = draftSlots(
+            budgetBytes: remaining,
+            minSlots: draftMin,
+            maxSlots: draftMaxSlots,
+            bytesPerSlot: draftBytesPerSlot,
+            overheadBytes: draftOverheadBytes)
+        let draftBytes = draftCacheBytes(
+            slots: draftCount,
+            bytesPerSlot: draftBytesPerSlot,
+            overheadBytes: draftOverheadBytes)
+        let caches = targetPlan.cacheBytes + draftBytes
+        return MTPPlan(target: targetPlan,
+                       draftSlots: draftCount,
+                       draftCacheBytes: draftBytes,
+                       reserveBytes: caches > 0 ? caches + safety : 0)
+    }
 
     /// Micro-batch size for a given slot count.
     ///
@@ -98,12 +227,17 @@ enum ExpertStreamSpec {
     static func plan(kvBudgetBytes: Int, contextBytes: Int,
                      bytesPerSlot: Int,
                      maxSlots: Int = maxSlots,
+                     minSlots: Int = 0,
                      safetyBytes: Int = safetyBytes,
                      prefetch: Bool = true) -> Plan {
         let budget = max(0, kvBudgetBytes)
         let left = budget - max(0, contextBytes) - max(0, safetyBytes)
         let cost = max(0, bytesPerSlot)
-        let slots = cost > 0 ? max(0, min(max(0, maxSlots), left / cost)) : 0
+        let affordable = cost > 0 ? max(0, min(max(0, maxSlots), left / cost)) : 0
+        // A cache below the caller's floor is not useful (an MTP target verify
+        // batch needs 24 slots): fund nothing rather than charge for a cache
+        // that would skip every cached layer when the verify batch runs.
+        let slots = affordable >= max(0, minSlots) ? affordable : 0
         let cache = slots * cost
         return Plan(slots: slots,
                     cacheBytes: cache,

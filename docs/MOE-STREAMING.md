@@ -70,6 +70,18 @@ fired. Upstream creates the draft context with `n_rs_seq = 0`; the fix sets
 that and keeps the ring on the target context only. Next: CI build, device
 recheck with MTP on, then the MTP benchmark.
 
+**2026-12-22 (MTP expert caches):** fork `b13146` makes both MoE caches
+context-type aware (a default context caches the 40 trunk layers, an MTP
+context caches only the nextn layer), and qwen4exp's `graph_mtp` skips the FFN
+when a draft prompt-mirror batch has no outputs and crops non-output rows
+before the draft decode's FFN/head. The app now plans both caches from one
+leftover KV budget in `ExpertStreamSpec.planMTP`: the target verify batch
+needs at least 24 slots (`(mtpMaxDraft + 1) × 8`), the draft cache needs at
+least 8 slots (~16 MB including the fork's extra-slice overhead, not the
+40-layer `qwen4BytesPerSlot`) and is capped at 32 slots with prefetch off.
+Next: wire the plan into `setupDraftContext`, then CI build and device
+validation.
+
 ## Target
 
 `Qwen/Qwen4-35B-A3B` Q4_K_M: 32.9 GB across 3 shards, 40 MoE layers, 256
