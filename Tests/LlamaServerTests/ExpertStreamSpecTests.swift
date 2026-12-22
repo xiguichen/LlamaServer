@@ -11,6 +11,7 @@ final class ExpertStreamSpecTests: XCTestCase {
     func testQwen4SlotIsTheForkCalibration() {
         // 40 MoE layers x 1.77 MB per expert slice (Qwen4-35B-A3B Q4_K_M);
         // the fork records 16 slots ~= 1.1 GB.
+        XCTAssertEqual(ExpertStreamSpec.qwen4TrunkLayers, 40)
         XCTAssertEqual(ExpertStreamSpec.qwen4BytesPerLayerSlot, 1_770_000)
         XCTAssertEqual(ExpertStreamSpec.qwen4BytesPerSlot, 40 * 1_770_000)
         XCTAssertEqual(ExpertStreamSpec.maxSlots, 32)
@@ -51,32 +52,43 @@ final class ExpertStreamSpecTests: XCTestCase {
     func testTargetMTPFloorCoversTheVerifyBatch() {
         // Target verify decodes [idLast] + maxDraft drafts in one batch; each
         // row selects 8 experts, and llama_moe_cache skips a cached layer when
-        // n_tokens * n_expert_used > slots.
-        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 0), 8)
-        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 1), 16)
-        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 2), 24)
-        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 3), 32)
+        // n_tokens * n_expert_used exceeds its group's total slots.
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetGroupSlots(maxDraft: 0), 8)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetGroupSlots(maxDraft: 1), 16)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetGroupSlots(maxDraft: 2), 24)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetGroupSlots(maxDraft: 3), 32)
+
+        // The device bank is one shared pool across the 40 trunk layers, so a
+        // 3-row verify batch's 24 group slices fit in one planned slot (which
+        // buys ~40 slices). The CPU slot cache is per layer and runs at
+        // n_ubatch 1, so one token's 8 experts must fit per layer.
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 2, deviceCache: true), 1)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 5, deviceCache: true), 2)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(
+            maxDraft: 2, deviceCache: true, trunkLayers: 10), 3)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 2, deviceCache: false), 8)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 5, deviceCache: false), 8)
 
         // A plan below the floor funds nothing and charges no reserve; exactly
         // the floor is accepted. A 0-slot cache must not charge safety bytes.
         let context = 1 * GiB
         let cost = ExpertStreamSpec.qwen4BytesPerSlot
-        let floorLeft = 24 * cost
+        let floorLeft = 8 * cost
         let short = ExpertStreamSpec.plan(
             kvBudgetBytes: context + ExpertStreamSpec.safetyBytes + floorLeft - 1,
             contextBytes: context,
             bytesPerSlot: cost,
-            minSlots: 24)
+            minSlots: 8)
         XCTAssertEqual(short.slots, 0)
         XCTAssertEqual(short.reserveBytes, 0)
         let exact = ExpertStreamSpec.plan(
             kvBudgetBytes: context + ExpertStreamSpec.safetyBytes + floorLeft,
             contextBytes: context,
             bytesPerSlot: cost,
-            minSlots: 24)
-        XCTAssertEqual(exact.slots, 24)
+            minSlots: 8)
+        XCTAssertEqual(exact.slots, 8)
         XCTAssertEqual(exact.reserveBytes,
-                       24 * cost + ExpertStreamSpec.safetyBytes)
+                       8 * cost + ExpertStreamSpec.safetyBytes)
     }
 
     func testMTPOffPlanIsUnchangedByTheFloorArgument() {
@@ -129,35 +141,56 @@ final class ExpertStreamSpecTests: XCTestCase {
                        full.target.cacheBytes + full.draftCacheBytes
                        + ExpertStreamSpec.safetyBytes)
         XCTAssertLessThanOrEqual(full.reserveBytes, fullBudget - context)
+
+        // A tight leftover below 24 planned slots (the old 24-slot floor)
+        // still funds a device target cache: the shared group only needs 24
+        // slices, which one planned slot buys. Both minimums fit here.
+        let tightBudget = context + ExpertStreamSpec.safetyBytes
+            + 13 * targetCost + ExpertStreamSpec.draftCacheBytes(slots: 8)
+        let tight = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: tightBudget, contextBytes: context, maxDraft: 2)
+        XCTAssertEqual(tight.target.slots, 13)
+        XCTAssertEqual(tight.draftSlots, 8)
+        XCTAssertEqual(tight.reserveBytes,
+                       tight.target.cacheBytes + tight.draftCacheBytes
+                       + ExpertStreamSpec.safetyBytes)
     }
 
     func testMTPPlanTargetFloorWinsWhenBothMinimumsDoNotFit() {
         let context = 1 * GiB
         let targetCost = ExpertStreamSpec.qwen4BytesPerSlot
-        // Exactly 24 target slots: enough for the MTP verify floor, but not
-        // also for the draft minimum. Fund the target; draft stays off.
-        let budget = context + ExpertStreamSpec.safetyBytes + 24 * targetCost
-        let plan = ExpertStreamSpec.planMTP(
-            kvBudgetBytes: budget, contextBytes: context, maxDraft: 2)
-        XCTAssertEqual(plan.target.slots, 24)
-        XCTAssertEqual(plan.draftSlots, 0)
-        XCTAssertEqual(plan.draftCacheBytes, 0)
-        XCTAssertEqual(plan.reserveBytes,
-                       24 * targetCost + ExpertStreamSpec.safetyBytes)
+        // Exactly the target floor, with no room for the draft minimum: fund
+        // the target; draft stays off. The device floor is one planned slot
+        // (a shared 40-layer group), the CPU floor is 8 per-layer slots.
+        for (deviceCache, targetSlots) in [(true, 1), (false, 8)] {
+            let budget = context + ExpertStreamSpec.safetyBytes
+                + targetSlots * targetCost
+            let plan = ExpertStreamSpec.planMTP(
+                kvBudgetBytes: budget, contextBytes: context, maxDraft: 2,
+                deviceCache: deviceCache)
+            XCTAssertEqual(plan.target.slots, targetSlots)
+            XCTAssertEqual(plan.draftSlots, 0)
+            XCTAssertEqual(plan.draftCacheBytes, 0)
+            XCTAssertEqual(plan.reserveBytes,
+                           targetSlots * targetCost + ExpertStreamSpec.safetyBytes)
+        }
     }
 
     func testMTPPlanUsesDraftOnlyWhenTheTargetFloorCannotFit() {
         let context = 1 * GiB
         let draftMin = ExpertStreamSpec.draftCacheBytes(slots: 8)
         let budget = context + ExpertStreamSpec.safetyBytes + draftMin
-        let plan = ExpertStreamSpec.planMTP(
-            kvBudgetBytes: budget, contextBytes: context, maxDraft: 2)
-        XCTAssertEqual(plan.target.slots, 0)
-        XCTAssertEqual(plan.target.reserveBytes, 0)
-        XCTAssertEqual(plan.draftSlots, 8)
-        XCTAssertEqual(plan.draftCacheBytes, draftMin)
-        XCTAssertEqual(plan.reserveBytes,
-                       draftMin + ExpertStreamSpec.safetyBytes)
+        for deviceCache in [true, false] {
+            let plan = ExpertStreamSpec.planMTP(
+                kvBudgetBytes: budget, contextBytes: context, maxDraft: 2,
+                deviceCache: deviceCache)
+            XCTAssertEqual(plan.target.slots, 0)
+            XCTAssertEqual(plan.target.reserveBytes, 0)
+            XCTAssertEqual(plan.draftSlots, 8)
+            XCTAssertEqual(plan.draftCacheBytes, draftMin)
+            XCTAssertEqual(plan.reserveBytes,
+                           draftMin + ExpertStreamSpec.safetyBytes)
+        }
     }
 
     func testMTPPlanEmptyLeftoverChargesNothing() {
@@ -354,8 +387,8 @@ final class ExpertStreamSpecTests: XCTestCase {
         let mtp = ExpertStreamSpec.planMTP(
             kvBudgetBytes: first.bindingKvBudgetBytes,
             contextBytes: contextBytes,
-            maxDraft: 2)
-        XCTAssertGreaterThanOrEqual(mtp.target.slots, 24)
+            maxDraft: 2, deviceCache: true)
+        XCTAssertGreaterThanOrEqual(mtp.target.slots, 1)
         XCTAssertGreaterThanOrEqual(mtp.draftSlots, 8)
         XCTAssertLessThanOrEqual(mtp.reserveBytes,
                                  first.bindingKvBudgetBytes - contextBytes)
@@ -367,6 +400,43 @@ final class ExpertStreamSpecTests: XCTestCase {
             extraReserveBytes: mtp.reserveBytes)
         XCTAssertEqual(final.contextSize, desired)
         XCTAssertEqual(final.extraReserveBytes, mtp.reserveBytes)
+        XCTAssertGreaterThanOrEqual(final.bindingKvBudgetBytes, contextBytes)
+    }
+
+    func testMTPPlanKeepsTheFullWindowAndFundsTheDeviceTargetCache() {
+        // The measured-working q4_0 + MTP 262,144 configuration has ~1.08 GB
+        // leftover after context + safety. The old 24-per-layer floor rejected
+        // that leftover (940 plan slots' worth) and turned the device target
+        // cache off; one shared-group slot covers the 3-row verify batch, so
+        // the leftover funds ~15 target slots plus the draft minimum.
+        let budget = 8_053_063_680
+        let bpt = 10_368
+        let desired = 262_144
+        let first = KVCacheSpec.contextPlan(
+            budgetBytes: budget, modelBytes: 0,
+            chargedBytesPerToken: bpt,
+            desiredContext: desired, useMtp: true)
+        XCTAssertEqual(first.contextSize, desired)
+        XCTAssertEqual(first.batchSize, 1024)
+
+        let contextBytes = first.contextSize * bpt
+        let mtp = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: first.bindingKvBudgetBytes,
+            contextBytes: contextBytes,
+            maxDraft: 2, deviceCache: true)
+        XCTAssertEqual(mtp.target.slots, 15)
+        XCTAssertGreaterThanOrEqual(mtp.draftSlots, 8)
+        XCTAssertLessThanOrEqual(mtp.reserveBytes,
+                                 first.bindingKvBudgetBytes - contextBytes)
+
+        let final = KVCacheSpec.contextPlan(
+            budgetBytes: budget, modelBytes: 0,
+            chargedBytesPerToken: bpt,
+            desiredContext: desired, useMtp: true,
+            extraReserveBytes: mtp.reserveBytes)
+        XCTAssertEqual(final.contextSize, desired,
+                       "the MTP caches must not shrink the granted window")
+        XCTAssertEqual(final.batchSize, 1024)
         XCTAssertGreaterThanOrEqual(final.bindingKvBudgetBytes, contextBytes)
     }
 }
