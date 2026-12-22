@@ -63,6 +63,8 @@ final class ExpertStreamSpecTests: XCTestCase {
         // buys ~40 slices). The CPU slot cache is per layer and runs at
         // n_ubatch 1, so one token's 8 experts must fit per layer.
         XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 2, deviceCache: true), 1)
+        XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 4, deviceCache: true), 2,
+                       "40 group slices need 41 with the fork's extra bank slice")
         XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(maxDraft: 5, deviceCache: true), 2)
         XCTAssertEqual(ExpertStreamSpec.mtpTargetMinSlots(
             maxDraft: 2, deviceCache: true, trunkLayers: 10), 3)

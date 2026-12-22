@@ -300,7 +300,8 @@ draft-mtp `process()`. It is skipped when the draft shares the target's memory
   sizes the target and draft MoE caches together from leftover KV with one
   safety margin: the target verify batch `[idLast] + drafts` (3 rows × 8
   experts) needs 24 fork group slices. The device bank shares one pool across
-  the 40 trunk layers, so one planned slot (~40 slices) covers it; the CPU-slot
+  the 40 trunk layers, so one planned slot (~39 usable slices after the fork's
+  extra bank slice) covers it; the CPU-slot
   path is per layer at ubatch 1 and needs 8 slots per layer. The draft
   context's one nextn layer needs its own group (at least 8 slots, ~1.77
   MB/slot, 32-slot cap, prefetch off) or every draft step reads its experts

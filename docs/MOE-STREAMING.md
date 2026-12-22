@@ -77,8 +77,9 @@ when a draft prompt-mirror batch has no outputs and crops non-output rows
 before the draft decode's FFN/head. The app now plans both caches from one
 leftover KV budget in `ExpertStreamSpec.planMTP`: the target verify batch
 needs `(mtpMaxDraft + 1) × 8` = 24 group slices — the device bank shares one
-pool across the 40 trunk layers, so one planned slot (~40 slices) covers it,
-while the CPU-slot path is per layer at ubatch 1 and needs 8 slots; the draft
+pool across the 40 trunk layers, so one planned slot covers it (39 usable
+slices after the fork's extra bank slice), while the CPU-slot path is per
+layer at ubatch 1 and needs 8 slots; the draft
 cache needs at least 8 slots (~16 MB including the fork's extra-slice
 overhead, not the 40-layer `qwen4BytesPerSlot`) and is capped at 32 slots with
 prefetch off.
@@ -135,8 +136,9 @@ experts, 8 active. Fork breakdown (HANDOFF):
    sizes both caches from that leftover budget with one 256 MB safety margin:
    the target verify batch needs `(mtpMaxDraft + 1) × 8` = 24 fork group
    slices. The device bank shares one pool across the 40 trunk layers, so one
-   planned slot buys ~40 slices and covers the batch; the CPU-slot path is per
-   layer at ubatch 1 and needs 8 slots per layer. Below that target floor the
+   planned slot buys ~39 usable slices (one extra bank slice) and covers the
+   batch; the CPU-slot path is per layer at ubatch 1 and needs 8 slots per
+   layer. Below that target floor the
    target cache is disabled. The draft context gets its own cache for its
    nextn layer(s) — at least 8 slots at ~1.77 MB/slot (~16 MB with the fork's
    extra-slice overhead), capped at 32 with prefetch off. The draft minimum is

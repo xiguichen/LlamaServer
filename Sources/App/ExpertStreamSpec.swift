@@ -127,10 +127,12 @@ enum ExpertStreamSpec {
     /// The device cache shares one bank across the trunk layers of a layout
     /// group, so one `Plan` slot buys `trunkLayers` group slices (~40 on
     /// qwen4exp): a 3-row batch needs 24 group slices, which one planned slot
-    /// already covers. The CPU slot cache holds `slots` per layer and the MTP
-    /// target runs it at `n_ubatch = 1` (see `microBatch`), so each verify row
-    /// is its own one-token batch and that token's `qwen4ExpertsPerToken`
-    /// distinct experts must fit or the fork aborts.
+    /// already covers. The fork's bank also keeps one extra slice per tensor
+    /// (`n_slots + 1` in `alloc_size`), so P planned slots yield at most
+    /// `P * trunkLayers - 1` group slices. The CPU slot cache holds `slots` per
+    /// layer and the MTP target runs it at `n_ubatch = 1` (see `microBatch`),
+    /// so each verify row is its own one-token batch and that token's
+    /// `qwen4ExpertsPerToken` distinct experts must fit or the fork aborts.
     static func mtpTargetMinSlots(maxDraft: Int,
                                   deviceCache: Bool,
                                   trunkLayers: Int = qwen4TrunkLayers,
@@ -139,7 +141,8 @@ enum ExpertStreamSpec {
         if deviceCache {
             let layers = max(1, trunkLayers)
             let group = mtpTargetGroupSlots(maxDraft: maxDraft, expertsPerToken: perToken)
-            return max(1, (group + layers - 1) / layers)
+            // Need P*layers - 1 >= group, i.e. ceil((group + 1) / layers).
+            return max(1, (group + 1 + layers - 1) / layers)
         }
         return perToken
     }
