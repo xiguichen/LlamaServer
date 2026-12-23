@@ -149,8 +149,10 @@ The build is defined by `project.yml`; `*.xcodeproj` is gitignored and **never
 committed**. CI runs `xcodegen generate` before building, so a change to the
 project file is always a change to `project.yml`.
 
-**CI toolchain for reference:** GitHub Actions runner `xcode-27` (macOS 27
-arm64, Xcode 27 → iOS 27 SDK).
+**CI toolchain for reference:** GitHub Actions primary runner `xcode-27`
+(macOS 27 arm64, Xcode 27 → iOS 27 SDK), with a `macos-latest` fallback job
+(macOS 26 currently; latest preinstalled stable Xcode when Xcode 27 is absent)
+sharing `.github/actions/build-ios/action.yml`.
 
 ## How an agent finds these docs
 

@@ -4,21 +4,37 @@ Read this when debugging CI, setting up runs, or understanding test & build jobs
 
 ## CI runner & env
 
-All jobs run on `xcode-27` (macOS 27 → iOS 27 SDK).
+Primary runner is `xcode-27` (macOS 27 → iOS 27 SDK). GitHub-hosted
+`xcode-27` capacity is intermittent (15-minute acquisition timeouts), so the
+workflow also has a `macos-latest` fallback runner label:
+
+- `build` runs on `xcode-27`. On manual `workflow_dispatch` you can pick
+  `runner: macos-latest` to skip the `xcode-27` queue entirely.
+- `build-fallback` runs on `macos-latest` if `build` fails or is cancelled
+  (including a runner-acquisition timeout). It reuses the same steps through
+  `.github/actions/build-ios/action.yml`.
+
+Xcode selection in the shared action checks for an installed Xcode 27
+(`/Applications/Xcode_27*.app`). If found it selects the latest stable 27.x
+via `maxim-lobanov/setup-xcode`; if not found it warns and selects the latest
+stable Xcode on that image. GitHub's `xcode-27` image is macOS 27 with Xcode
+27 only; `macos-latest` currently maps to macOS 26 / Xcode 26.6. `setup-xcode`
+can only switch between **preinstalled** Xcodes, so it cannot install Xcode 27
+on `macos-latest` without an Apple ID download (`xcodes`/`sinoru/actions-setup-xcode`).
 
 ## Build & test
 
-- CI triggers on `push` to `main` or `master`, and on `pull_request`.
-- Manual runs: `workflow_dispatch` input `llama_tag` (default: `latest`; any fork release tag also works).
+- CI triggers on `push` to `main` or `master`, on `pull_request`, and manual `workflow_dispatch`.
+- Manual runs: `workflow_dispatch` inputs `runner` (default `xcode-27`; choose `macos-latest` to bypass the queue) and `llama_tag` (default `b13146`; `latest` or any fork release tag also works).
 
 ### Build job (tests + build)
 
-A single `xcode-27` job: GitHub-hosted macOS runner acquisition has been
-intermittent (15-minute queue timeouts), so one runner runs both the tests and
-the build instead of requesting two macOS runners per push.
+One runner runs both the tests and the build instead of requesting two macOS
+runners per push; the fallback job repeats the same sequence if the primary
+runner is unavailable.
 
 1. Checkout repo.
-2. Select latest-stable Xcode.
+2. Select Xcode 27 when installed, otherwise latest-stable Xcode (with warning).
 3. Install `xcodegen` via `brew`.
 4. Resolve the llama.cpp release tag (`latest` → the fork's `VERSION` asset).
 5. Cache `vendor/llama.xcframework` keyed by resolved tag + `fetch-llama-xcframework.sh` hash.

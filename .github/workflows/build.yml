@@ -6,6 +6,14 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      runner:
+        description: "Runner label for the first attempt (use macos-latest if xcode-27 is queued)"
+        type: choice
+        options:
+          - xcode-27
+          - macos-latest
+        required: false
+        default: xcode-27
       llama_tag:
         description: "Fork release tag with an xcframework.zip asset, or latest (default b13146: MTP-aware MoE caches + GPU-fault fixes)"
         required: false
@@ -15,101 +23,34 @@ permissions:
   contents: read
 
 jobs:
-  # One macOS job: hosted xcode-27 capacity is intermittent, so a single
-  # runner acquisition runs both the tests and the build instead of asking
-  # for a second runner per push.
+  # One primary macOS job plus a fallback on macos-latest: GitHub-hosted
+  # xcode-27 capacity is intermittent (15-minute acquisition timeouts), so a
+  # single runner runs both the tests and the build, and the fallback retries
+  # on macos-latest if the primary never gets/completes a runner.
   build:
-    runs-on: xcode-27
-    env:
-      LLAMA_REPO: xiguichen/llama.cpp
-      # Pinned: b13146 makes both MoE caches context-type aware (trunk on
-      # the target, nextn on the MTP draft) and skips/crops unused rows in
-      # qwen4exp's MTP draft graph, on top of b13143's overlapped MoE staging
-      # reads and the b13140/b13141 GPU-fault waits (docs/MOE-STREAMING.md).
-      # Override on a manual run via the workflow input above.
-      LLAMA_TAG: ${{ github.event.inputs.llama_tag || 'b13146' }}
-
+    name: Build unsigned IPA (xcode-27)
+    runs-on: ${{ github.event.inputs.runner || 'xcode-27' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select Xcode
-        uses: maxim-lobanov/setup-xcode@v1
+      - name: Build and test
+        uses: ./.github/actions/build-ios
         with:
-          xcode-version: latest-stable
+          llama_tag: ${{ github.event.inputs.llama_tag || 'b13146' }}
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+  build-fallback:
+    name: Build unsigned IPA (macos-latest fallback)
+    needs: build
+    if: >-
+      (needs.build.result == 'failure' || needs.build.result == 'cancelled') &&
+      (github.event.inputs.runner || 'xcode-27') != 'macos-latest'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Resolve llama.cpp release tag
-        id: llama
-        run: |
-          tag="${LLAMA_TAG}"
-          if [ "$tag" = "latest" ]; then
-            tag="$(curl -fsSL --retry 3 "https://github.com/${LLAMA_REPO}/releases/latest/download/VERSION")"
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "Using llama.cpp $tag from $LLAMA_REPO"
-
-      - name: Cache llama.xcframework
-        id: cache-llama
-        uses: actions/cache@v4
+      - name: Build and test (fallback)
+        uses: ./.github/actions/build-ios
         with:
-          path: vendor/llama.xcframework
-          key: llama-xcframework-${{ steps.llama.outputs.tag }}-${{ hashFiles('scripts/fetch-llama-xcframework.sh') }}
-
-      - name: Fetch prebuilt llama.xcframework
-        if: steps.cache-llama.outputs.cache-hit != 'true'
-        env:
-          LLAMA_TAG: ${{ steps.llama.outputs.tag }}
-        run: bash scripts/fetch-llama-xcframework.sh
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Run unit tests
-        run: |
-          xcodebuild test \
-            -project LlamaServer.xcodeproj \
-            -scheme LlamaServerTests \
-            -sdk iphonesimulator \
-            -destination 'platform=iOS Simulator,name=iPhone 17' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            ONLY_ACTIVE_ARCH=NO
-
-      - name: Resolve Swift packages
-        run: |
-          xcodebuild -resolvePackageDependencies \
-            -project LlamaServer.xcodeproj \
-            -scheme LlamaServer
-
-      # xcodebuild cannot ad-hoc sign for the iphoneos SDK ("Ad Hoc code
-      # signing is not allowed with SDK 'iOS x.y"), so the build stays unsigned;
-      # scripts/package-ipa.sh applies the ad-hoc signature + entitlements.
-      - name: Build (unsigned)
-        run: |
-          xcodebuild \
-            -project LlamaServer.xcodeproj \
-            -scheme LlamaServer \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            LLAMASERVER_BUILD_SHA="$(git rev-parse --short HEAD)" \
-            build
-
-      - name: Package IPA (ad-hoc signed, entitlements preserved)
-        run: bash scripts/package-ipa.sh
-
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: LlamaServer-unsigned-ipa
-          path: LlamaServer-unsigned.ipa
-          if-no-files-found: error
+          llama_tag: ${{ github.event.inputs.llama_tag || 'b13146' }}
