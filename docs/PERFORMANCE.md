@@ -520,6 +520,37 @@ Medians (n=2): prefill **42.2 t/s** at 210–220 tokens, **135.1** at 7.5–8k,
   started ~1 h later after idle. Direction matches 2026-12-19 (bigger bank:
   faster generation, ~8–12% lower prefill at 8k), not proof.
 
+### Qwen4-35B-A3B re-run on build `d4e2788` (2026-12-23)
+
+Build `llamaserver-d4e2788` (fork pin `b13146`, MTP-aware MoE caches),
+`scripts/bench.py --label perf-test` (one rep, 128 tokens), USB forward, one
+client, app foreground. Run started 10:52 local, ~16 min, no decode failures or
+GPU resets. Thermal state not controlled; single sample, not an A/B.
+
+| | |
+|---|---|
+| model | `Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf` |
+| context | **132,214** tokens (requested 132,214) |
+| KV | q4_0, **5,760 B/token** |
+| batch | 1,024 (fast prefill true, kv slack 1,937 MB, swa_window 0, swa_full on) |
+| expert cache | device expert cache ON (2,160 MB Metal bank, 32 pinned 2 MiB read slots, direct I/O, 8 threads), prefetch ON (cap 4), holding back 2,416 MB; full bank OFF |
+| snapshots | automatic prompt snapshots: **disk** |
+| MTP / YaRN | off / off |
+| path | plain, all `finish=length`, `reused=0` |
+
+| target | prompt | prefill s | prefill t/s | gen s | gen t/s | `gpu-wait` ms | `decode` ms | `wall` ms |
+|---|---|---|---|---|---|---|---|---|
+| 200 | 210 | 5.29 | 39.7 | 15.53 | 8.2 | 7.6 | 113.6 | 121.3 |
+| 8000 | 7,567 | 56.32 | 134.4 | 18.17 | 7.0 | 8.8 | 132.9 | 141.9 |
+| 16000 | 15,960 | 122.48 | 130.3 | 16.02 | 8.0 | 7.7 | 117.4 | 125.2 |
+| 32000 | 31,960 | 246.76 | 129.5 | 18.41 | 7.0 | 8.6 | 135.0 | 143.8 |
+
+Reproduces the 2026-12-21 run within noise (prefill 129.5–135.6 t/s at ≥7.5k,
+gen 6.7–8.2 t/s), so the `b13146` pin did not change the non-MTP path. Gen
+varies ±1 t/s between sizes with no context trend (thermal drift, as before).
+Result JSON: `.superpowers/bench/results/20261223-025224-*.json` (not
+committed).
+
 ### KV cache and prefix reuse
 
 Reuse works, including across the periodic context recreate:
