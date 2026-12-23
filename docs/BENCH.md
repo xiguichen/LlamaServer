@@ -12,9 +12,10 @@ and bypasses HTTP proxies because the device is on the LAN.
 - **LlamaServer is in the foreground.** iOS suspends the server when the app is
   backgrounded; that looks like `Connection refused` or a dropped request
   mid-run. The app's keep-alive is not a guarantee.
-- The phone is on the same Wi-Fi. The default URL is
-  `http://192.168.3.3:8443` (see [`OPERATIONS.md`](OPERATIONS.md)); override it
-  with `--url`.
+- The phone is reachable. The default URL is `http://127.0.0.1:8443` — the
+  pymobiledevice3 USB forward (`pymobiledevice3 usbmux forward 8443 8443`, see
+  [`OPERATIONS.md`](OPERATIONS.md)); for a LAN address pass `--url
+  http://<device-ip>:8443` (the phone's Wi-Fi address, shown in the app).
 - **No other client is generating.** Inference is serialized on one queue, so a
   second request contaminates the measurement.
 - The model is loaded with the intended settings. Saved server state restores
@@ -75,7 +76,7 @@ reload. To A/B it, run once with MTP on and once off, keep `--contexts` and
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url` | `http://192.168.3.3:8443` | device base URL |
+| `--url` | `http://127.0.0.1:8443` | device base URL — the USB forward (`pymobiledevice3 usbmux forward 8443 8443`); pass a LAN `http://<device-ip>:8443` instead |
 | `--contexts` | `200,8000,16000,32000` | target prompt tokens per case |
 | `--max-tokens` | `128` | tokens generated per case |
 | `--repeats` | `1` | runs per target, each with a unique prompt |
@@ -126,7 +127,7 @@ the script cannot enforce them:
 
 | Symptom | Likely cause |
 |---|---|
-| `cannot reach … Connection refused` | app is backgrounded/closed, wrong IP/port, or phone off Wi-Fi |
+| `cannot reach … Connection refused` | app is backgrounded/closed, the forward is not running, wrong IP/port, or phone off Wi-Fi |
 | `RemoteDisconnected` mid-case | iOS suspended the app, or it crashed; partial JSON is kept |
 | `no 'generated …' line in the log tail` | raise `--log-tail`; the log rotated or the request did not finish |
 | `no 'loading model' line` | log rotated past the load; reload the model or raise `--log-tail` |

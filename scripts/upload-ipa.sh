@@ -9,8 +9,12 @@
 # same file over USB with iLoader instead.
 #
 # Usage:
-#   scripts/upload-ipa.sh --url http://192.168.3.3:8443
+#   scripts/upload-ipa.sh
 #   scripts/upload-ipa.sh --url http://192.168.3.3:8443 --file build/LlamaServer-unsigned.ipa
+#
+# With no --url the script targets http://127.0.0.1:8443 — the pymobiledevice3
+# USB forward (`pymobiledevice3 usbmux forward 8443 8443`, docs/OPERATIONS.md).
+# Pass --url for a LAN address instead.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,13 +22,14 @@ ARTIFACT_NAME="LlamaServer-unsigned-ipa"
 IPA_NAME="LlamaServer-unsigned.ipa"
 
 usage() {
-  sed -n '3,11p' "$0" | sed 's/^#\{1,2\} \{0,1\}//'
+  sed -n '3,17p' "$0" | sed 's/^#\{1,2\} \{0,1\}//'
   cat <<'EOS'
 
 Flags:
-  --url <base>    Server base URL, e.g. http://192.168.3.3:8443 (or set
-                  $LLAMASERVER_URL). Required: the phone's address is not
-                  knowable from the repo, and a baked-in default goes stale.
+  --url <base>    Server base URL, e.g. http://192.168.3.3:8443 for a LAN
+                  address (or set $LLAMASERVER_URL). Default: the USB forward,
+                  http://127.0.0.1:8443 — run `pymobiledevice3 usbmux forward
+                  8443 8443` first (docs/OPERATIONS.md).
   --run <id>      GitHub Actions run id to pull the artifact from.
                   Default: the latest successful build.yml run on main.
   --file <path>   Upload a local IPA instead of downloading one (skips gh).
@@ -35,7 +40,7 @@ Flags:
 EOS
 }
 
-URL="${LLAMASERVER_URL:-}"
+URL="${LLAMASERVER_URL:-http://127.0.0.1:8443}"
 RUN=""
 LOCAL_IPA=""
 BUILD=""
@@ -64,6 +69,10 @@ if ! curl -fsS --connect-timeout 5 --max-time 5 "$URL/health" >/dev/null 2>&1; t
   echo "ERROR: no answer from $URL/health within 5s." >&2
   echo "       Foreground LlamaServer on the phone (iOS suspends it in the background)" >&2
   echo "       and confirm the server is running, then retry." >&2
+  if [ "$URL" = "http://127.0.0.1:8443" ]; then
+    echo "       Using the USB forward default — is 'pymobiledevice3 usbmux forward" >&2
+    echo "       8443 8443' running? For a LAN address pass --url http://<iphone>:8443." >&2
+  fi
   exit 1
 fi
 

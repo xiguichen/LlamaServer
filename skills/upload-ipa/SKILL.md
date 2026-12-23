@@ -24,8 +24,13 @@ No cable, no AirDrop, no AltServer, no Files-app shuffle from a Mac.
 Running it is one command:
 
 ```bash
-scripts/upload-ipa.sh --url http://<iphone-ip>:8443
+scripts/upload-ipa.sh
 ```
+
+With no `--url` it targets `http://127.0.0.1:8443` — the pymobiledevice3 USB
+forward (`pymobiledevice3 usbmux forward 8443 8443`, install with `pip install
+pymobiledevice3`; see `docs/OPERATIONS.md` → *Reaching the phone*). For a LAN
+address instead, pass `--url http://<iphone-ip>:8443`.
 
 ## When to Use
 
@@ -41,7 +46,9 @@ or for a first-ever install (nothing is on the phone to receive the upload).
 ## Prerequisites
 
 - `gh` authenticated (`gh auth status`) for the download path; `curl` and `unzip`.
-- The phone on the same LAN, and **the server running in the app**.
+- The phone reachable and **the server running in the app**: over USB with
+  `pymobiledevice3 usbmux forward 8443 8443` running (default), or on the same
+  LAN with `--url http://<iphone-ip>:8443`.
 - **AltStore Classic 2.2+ installed** to handle the tap (it also keeps the memory
   entitlement). With no AltStore, install the uploaded file over USB with iLoader
   instead — the upload step is then only a way to get the IPA onto the phone.
@@ -68,21 +75,25 @@ always-on listener without the app running.
 ## The Command
 
 ```bash
-# Latest successful CI build on main -> phone
-scripts/upload-ipa.sh --url http://192.168.3.3:8443
+# Latest successful CI build on main -> phone (USB forward, default URL)
+scripts/upload-ipa.sh
 
 # A specific CI run
-scripts/upload-ipa.sh --url http://192.168.3.3:8443 --run 39124706228
+scripts/upload-ipa.sh --run 39124706228
 
 # A local build (skips gh entirely); records git HEAD short SHA unless --build
-scripts/upload-ipa.sh --url http://192.168.3.3:8443 --file build/LlamaServer-unsigned.ipa
+scripts/upload-ipa.sh --file build/LlamaServer-unsigned.ipa
 
 # Explicit build id
-scripts/upload-ipa.sh --url http://192.168.3.3:8443 --build c13a8bd
+scripts/upload-ipa.sh --build c13a8bd
+
+# Over LAN instead of USB
+scripts/upload-ipa.sh --url http://192.168.3.3:8443
 ```
 
-`--url` (or `$LLAMASERVER_URL`) is required — no device address is baked into the
-repo, because a hard-coded IP goes stale on the next DHCP lease.
+`--url` (or `$LLAMASERVER_URL`) is optional: the default is
+`http://127.0.0.1:8443`, the pymobiledevice3 USB forward — no device IP to keep
+fresh. Pass `--url` when the phone is not cabled.
 
 ## What Success Looks Like
 
@@ -90,7 +101,7 @@ repo, because a hard-coded IP goes stale on the next DHCP lease.
 ==> Resolving the latest successful CI build
 ==> Downloading LlamaServer-unsigned-ipa from run 39124706228 (build 237d5ab)
     /var/.../LlamaServer-unsigned.ipa (4133108 bytes)
-==> Uploading to http://192.168.3.3:8443/v1/updates/ipa?build=237d5ab
+==> Uploading to http://127.0.0.1:8443/v1/updates/ipa?build=237d5ab
 {"current":{"build":"237d5ab","bytes":4133108,"fileName":"LlamaServer-unsigned.ipa",
             "modifiedAt":"2026-10-18T…Z","present":true},
  "previous":{…},"uploadedAt":"2026-10-18T…Z"}
@@ -108,7 +119,7 @@ GET /v1/updates current=LlamaServer-unsigned.ipa 4133108B build=237d5ab previous
 ```
 
 ```bash
-curl -s 'http://<iphone-ip>:8443/logs?name=server&tail=40' | grep updates
+curl -s 'http://127.0.0.1:8443/logs?name=server&tail=40' | grep updates
 ```
 
 ## The Tap (the one manual step)
@@ -153,7 +164,7 @@ in `GET /v1/updates`, and in the log line instead.
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| `could not reach http://…` | engine stopped, or phone off the LAN, or wrong IP | start the server in the app; check the address shown in the app |
+| `could not reach http://…` | engine stopped, the forward not running, or wrong address | start the server in the app; run `pymobiledevice3 usbmux forward 8443 8443`, or pass `--url http://<iphone-ip>:8443` |
 | `404` on the PUT | deployed build predates these routes | install this build once over USB with iLoader; check `system_fingerprint` / the `Model loaded … build llamaserver-<sha>` line |
 | `400` `missing ?build=` | `--build` empty and no run resolved | pass `--build <sha>` |
 | `400` `body is not an IPA` | the download saved an error page, not a zip | `gh run view <id>`; the device refuses the file rather than replacing a working build |

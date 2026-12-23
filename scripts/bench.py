@@ -27,7 +27,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-DEFAULT_URL = "http://192.168.3.3:8443"
+DEFAULT_URL = "http://127.0.0.1:8443"
 DEFAULT_CONTEXTS = "200,8000,16000,32000"
 
 FILLER = (
@@ -450,7 +450,10 @@ def main() -> int:
             "  python3 scripts/bench.py --selftest\n"
         ),
     )
-    ap.add_argument("--url", default=DEFAULT_URL, help=f"device base URL (default {DEFAULT_URL})")
+    ap.add_argument("--url", default=DEFAULT_URL,
+                    help=f"device base URL; default {DEFAULT_URL} is the pymobiledevice3 "
+                         "USB forward (pymobiledevice3 usbmux forward 8443 8443, "
+                         "docs/OPERATIONS.md) — pass a LAN http://<iphone-ip>:8443 instead")
     ap.add_argument("--contexts", default=DEFAULT_CONTEXTS,
                     help=f"comma-separated target prompt sizes (default {DEFAULT_CONTEXTS})")
     ap.add_argument("--max-tokens", type=int, default=128,

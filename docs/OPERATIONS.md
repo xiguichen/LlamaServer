@@ -1,6 +1,32 @@
 # Operating the device build
 
-Read this when deploying changes to your iPhone. Your device IP is `192.168.3.3`.
+Read this when deploying changes to your iPhone.
+
+## Reaching the phone
+
+The app serves everything on port **8443**. There are two ways to reach it, and
+the cable one does not depend on the network:
+
+**USB (recommended) — pymobiledevice3 port forward.** Install it
+(`pip install pymobiledevice3`), connect the phone by cable, trust the computer,
+then:
+
+```bash
+pymobiledevice3 usbmux forward 8443 8443
+```
+
+This maps the phone's port 8443 onto `127.0.0.1:8443` on the machine, so every
+URL in this document becomes `http://127.0.0.1:8443` — no device IP to look up,
+no DHCP lease to go stale, no Wi-Fi dependency. Keep the forward running in a
+terminal while testing; it dies with the process or if the phone disconnects.
+(`usbmuxd` must be running — on Windows, install the Apple devices service,
+e.g. via iTunes.)
+
+**LAN — the device IP.** The phone's Wi-Fi address (currently `192.168.3.3`, but
+it changes with DHCP): `http://<device-ip>:8443`. Use this when the phone is not
+cabled; the address is shown in the app's status. `scripts/upload-ipa.sh`
+requires `--url` for the LAN case only — with the forward above it defaults to
+`http://127.0.0.1:8443`, and `scripts/bench.py` defaults to the same.
 
 ## Identify the build before concluding anything
 
@@ -18,7 +44,7 @@ newest build).
 
 ## Logs
 
-- **Pull them over HTTP** (no cable, no Files app): `curl 'http://192.168.3.3:8443/logs?name=inference&tail=500'`.
+- **Pull them over HTTP** (no cable, no Files app): `curl 'http://127.0.0.1:8443/logs?name=inference&tail=500'` (the forward; on LAN use `http://<device-ip>:8443`).
   Full query and caveats: `docs/LOGGING.md`.
 - **The in-app panel is not the log.** It renders basic (error/warn/info) lines
   only, capped and truncated (`LogPanelSpec`); the three on-disk files are
@@ -37,7 +63,7 @@ Store fetched logs on the filesystem before analysing them (e.g.
 
 ## Deploying a new build (LAN push, not a cable)
 
-`scripts/upload-ipa.sh --url http://192.168.3.3:8443` downloads the latest green
+`scripts/upload-ipa.sh` (defaults to `http://127.0.0.1:8443`, the forward — pass `--url` only for LAN) downloads the latest green
 `build.yml` artifact with `gh` and `PUT`s it to
 `GET|PUT /v1/updates[/ipa?build=<sha>]`. The app stores it in
 `Documents/updates/` (`LlamaServer-unsigned.ipa`, rotated
