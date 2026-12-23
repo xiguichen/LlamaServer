@@ -754,9 +754,9 @@ versus baseline A:
   608 MB) **and** build (`d4e2788` vs `7619c36`), so the cause of the low
   acceptance (and of C's crash at 16k) is not isolated. The only code change
   between them (`n_embd_out` sizing) is a no-op for this model
-  (`n_embd_out == n_embd == 2048`). Treat 262k + MTP as **unsupported until
-  re-tested**: re-run `--contexts 200,8000,16000` at 262,144 on `7619c36` to
-  tell build from context.
+  (`n_embd_out == n_embd == 2048`). The 262k re-run on `7619c36` (section
+  *MTP ON at 262,144 context*, run E) completed without a crash and with
+  65–78% acceptance, so context size alone is not the cause.
 - **Noise**: single sample per case, A→B→D span ~3 h with thermals
   uncontrolled (~30% swing recorded for this device). A's gen at 7.6k and
   32k (7.05 / 6.95) is its low end; A's own range is 6.95–8.24 t/s. Gaps under
@@ -765,6 +765,61 @@ versus baseline A:
   an MTP-OFF run on `7619c36` (A and B are on `d4e2788`, so build and MTP
   are confounded in D vs A, though only the MTP engine path differs between
   the builds).
+
+### Qwen4-35B-A3B MTP ON at 262,144 context: re-run on `7619c36` (2026-12-23)
+
+Same configuration as run C above (which crashed), now on build `7619c36`:
+`scripts/bench.py --label mtp-262k-7619c36`, started 14:11 local, result
+`20261223-061146-*.json`, one rep, one client. **All four cases finished**,
+`finish=length`, `reused=0`, no errors or GPU resets. Call this run **E**.
+
+| | |
+|---|---|
+| build | `llamaserver-7619c36` |
+| context | **262,144** (requested 262,144) |
+| KV | q4_0, 6,336 B/token (5,760 target + 576 draft nextn) |
+| MTP | **ON**: two-context, max draft 2, output slots 3, draft batch 64 |
+| full expert bank | **OFF**: 1,958 MB Metal bank + 55 MB draft cache (32 slots/nextn layer), holding back 2,269 MB |
+| kv slack | **26 MB** |
+| unchanged | batch 1,024, prefetch ON (cap 4), snapshots on disk, YaRN off |
+
+| prompt | prefill s | prefill t/s | gen s | gen t/s | ms/token | rounds | hit % | accepted | depth | tok/round | `draft` | `verify` | `draft-gpu` | `verify-gpu` | `sample` | `wall`/round |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 210 | 5.38 | 39.0 | 14.42 | 8.87 | 112.7 | 57 | 78 (45) | 70 | 1.23 | 2.25 | 15.66 | 211.01 | 14.73 | 11.21 | 0.43 | 253.06 |
+| 7,567 | 61.06 | 123.9 | 14.26 | 8.97 | 111.4 | 61 | 65 (40) | 66 | 1.08 | 2.10 | 11.34 | 196.78 | 14.88 | 10.39 | 0.39 | 233.83 |
+| 15,960 | 137.66 | 115.9 | 14.34 | 8.93 | 112.0 | 58 | 72 (42) | 70 | 1.21 | 2.21 | 14.19 | 206.17 | 15.29 | 10.94 | 0.50 | 247.15 |
+| 31,960 | 283.02 | 112.9 | 14.78 | 8.66 | 115.5 | 62 | 70 (44) | 65 | 1.05 | 2.06 | 12.80 | 200.49 | 14.61 | 10.02 | 0.45 | 238.40 |
+
+(`hit %` = rounds with ≥1 accepted draft / rounds, count in brackets; every
+round attempted a draft, `no_draft` = 0.)
+
+Comparison (gen t/s, prefill t/s; A = MTP off / bank off at 132k, D = MTP on
+at 132k, E = MTP on at 262k):
+
+| prompt | gen A | gen D | gen E | E vs A | E vs D | prefill A | prefill D | prefill E | E vs A | E vs D |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 210 | 8.24 | 9.40 | 8.87 | +8% | −6% | 39.7 | 38.8 | 39.0 | −2% | +1% |
+| 7,567 | 7.05 | 9.41 | 8.97 | +27% | −5% | 134.4 | 127.1 | 123.9 | −8% | −3% |
+| 15,960 | 7.99 | 8.83 | 8.93 | +12% | +1% | 130.3 | 122.8 | 115.9 | −11% | −6% |
+| 31,960 | 6.95 | 9.33 | 8.66 | +25% | −7% | 129.5 | 122.4 | 112.9 | −13% | −8% |
+| mean | 7.56 | 9.24 | 8.86 | **+17%** | −4% | | | | | |
+
+- **The crash did not reproduce**, with the same context, bank, draft cache
+  and 26 MB kv slack as run C. The change between C and E is the build
+  (`d4e2788` → `7619c36`); the only code change is `n_embd_out` row sizing,
+  which is a no-op for this model (`n_embd_out == n_embd == 2048`). So either
+  that change is not what mattered (e.g. other differences in the build, or
+  the crash is intermittent) or the crash needs a trigger this run did not
+  hit. **Not root-caused.** Run C's acceptance was 0% / 19% (depth 0.00 /
+  0.21); E's is 65–78% (depth 1.05–1.23), the same as D at 132k.
+- **262k costs ~4% generation and 3–8% prefill versus 132k** (E vs D), growing
+  with prompt length: prefill 112.9 t/s at 32k versus 122.4. The generation
+  gap is within the ~5% noise band except at 32k (−7%). The 262k context is
+  otherwise usable: E is still +17% mean generation over the plain 132k
+  baseline A.
+- **Same caveat as before:** one sample per case, runs ~3 h apart from A,
+  thermals uncontrolled (~30% swing recorded). Repeat with `--repeats 3`
+  before quoting the 262k-vs-132k deltas.
 
 ### KV cache and prefix reuse
 

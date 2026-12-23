@@ -324,7 +324,9 @@ draft-mtp `process()`. It is skipped when the draft shares the target's memory
   `llama_batch_compat::init` from `mirrorPromptChunkIntoDraft` at a 16k prompt,
   `LlamaServer-2026-12-23-131918.ips`) happened on a 262,144 context with a
   1,958 MB bank and 26 MB kv slack; the same sweep at 132,214 context never
-  crashed. Cause is **unknown**; the 262k/low-slack config is the lead.
+  crashed. Cause is **unknown**: an identical-config re-run on `7619c36`
+  completed all four cases (`PERFORMANCE.md`, run E), so the crash is either
+  fixed by something in that build or intermittent; watch for a recurrence.
 
 ### Timings and the stats line
 
