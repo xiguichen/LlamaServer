@@ -333,6 +333,18 @@ final class ExpertStreamSpecTests: XCTestCase {
         XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 32), 4)
     }
 
+    func testRaisedPrefetchCapIsBoundedByTheCachesRoom() {
+        // CPU slots: half the per-layer slots.
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 32, cap: 24), 16)
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 8, cap: 24), 4)
+        // Device bank: one planned slot is `trunkLayers` group slices.
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 32, cap: 24, deviceCache: true), 24)
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 1, cap: 24, deviceCache: true), 20)
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 0, cap: 24, deviceCache: true), 0)
+        XCTAssertEqual(ExpertStreamSpec.resolvedPrefetchCap(slots: 32, cap: 0, deviceCache: true), 1)
+        XCTAssertEqual(ExpertStreamSpec.prefetchCapChoices.first, ExpertStreamSpec.prefetchCap)
+    }
+
     func testExpertsArePinnedOnlyWhenTheModelCannotFit() {
         let gb = 1024 * 1024 * 1024
         XCTAssertTrue(ExpertStreamSpec.pinsExpertsToCPU(modelBytes: 33 * gb, physicalRAM: 12 * gb))

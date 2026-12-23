@@ -215,6 +215,16 @@ the target's full-bank ceiling.
    prefetch on and off. If the fork lacks the needed fix/param, update the fork
    and publish a new xcframework release before bumping this app
    (`docs/STACK.md`).
+   **Read-ahead cap is a launch setting (not yet measured).** *Read-ahead cap*
+   (4/8/16/24 experts per layer, default 4) sets `moe_cache_prefetch`;
+   `ExpertStreamSpec.resolvedPrefetchCap` bounds it at half the slices the
+   bank can hold (`slots × 40` for the device bank) so read-ahead cannot evict
+   the demand set. A non-default cap is in the engine cache key (a reload) but
+   not the prompt-snapshot key. MobiInfer measured misses growing ~`rows^0.85`
+   and found 8–10 the best budget for their cache; that is their device, not
+   ours. Next: an interleaved device A/B of caps 4/8/16/24 with MTP on, with
+   `read ahead =` and the hit rate from the `ubatch <= 8` lines recorded in
+   `docs/PERFORMANCE.md`.
    Large-batch prompt prefill (`n_tokens > 32`) is handled separately: `b13142`
    skips piecemeal cache-hit copies and streams contiguous expert runs, with one
    backend synchronize per staging wave. Measured on device 2026-12-19: 7,567

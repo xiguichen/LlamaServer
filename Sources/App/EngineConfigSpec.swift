@@ -25,15 +25,17 @@ enum EngineConfigSpec {
                          expertPrefetch: Bool,
                          fullExpertBank: Bool = false,
                          largePrefillBatch: Bool = false,
+                         prefetchCap: Int = ExpertStreamSpec.prefetchCap,
                          inMemorySnapshot: Bool = false) -> String {
         // The full-bank flag is appended only when enabled so the default key
         // stays byte-identical to earlier builds and still finds their
         // persisted KV prompt snapshot after an upgrade. The large-prefill-batch
-        // flag follows the same rule.
+        // flag and a non-default read-ahead cap follow the same rule.
         let key = "\(modelPath)|\(contextSize)|\(kvCacheType)|\(yarnLongContext)|\(useMtp)|\(deviceExpertCache)|\(expertPrefetch)"
         let withBank = fullExpertBank ? key + "|fullExpertBank" : key
         let withLarge = largePrefillBatch ? withBank + "|largePrefillBatch" : withBank
-        return inMemorySnapshot ? withLarge + "|inMemorySnapshot" : withLarge
+        let withCap = prefetchCap != ExpertStreamSpec.prefetchCap ? withLarge + "|prefetchCap\(prefetchCap)" : withLarge
+        return inMemorySnapshot ? withCap + "|inMemorySnapshot" : withCap
     }
 
     /// Cache key for a manually saved prompt snapshot. Manual saves always
@@ -61,7 +63,9 @@ enum EngineConfigSpec {
                                   fullExpertBank: Bool = false,
                                   largePrefillBatch: Bool = false) -> String {
         // Same format as `cacheKey`; only the first component changes from the
-        // sandbox-absolute model path to the stable model file name.
+        // sandbox-absolute model path to the stable model file name. The
+        // read-ahead cap is left out: it does not change the KV contents, so a
+        // snapshot stays reusable across caps.
         Self.cacheKey(modelPath: modelName, contextSize: contextSize,
                       kvCacheType: kvCacheType, yarnLongContext: yarnLongContext,
                       useMtp: useMtp, deviceExpertCache: deviceExpertCache,

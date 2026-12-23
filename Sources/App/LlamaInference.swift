@@ -207,8 +207,8 @@ final class LlamaInference: @unchecked Sendable {
     /// Whether the expert cache prefetches layer l+1 while layer l computes.
     private var expertPrefetch = false
 
-    /// Slot count the read-ahead cap is derived from. With the device cache the
-    /// CPU slot count is 0, but the bank holds the same number of slots.
+    /// Resolved per-layer read-ahead cap (`ExpertStreamSpec.resolvedPrefetchCap`)
+    /// passed to the fork; reused by `recreateContext()`.
     private var expertPrefetchCap = 0
 
     /// Logical max tokens per llama_decode call. A single decode must NOT exceed
@@ -327,7 +327,7 @@ final class LlamaInference: @unchecked Sendable {
         }
     }
 
-    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, fullExpertBank: Bool = false, largePrefillBatch: Bool = false, inMemorySnapshot: Bool = false) throws {
+    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, expertPrefetchCap requestedPrefetchCap: Int = ExpertStreamSpec.prefetchCap, fullExpertBank: Bool = false, largePrefillBatch: Bool = false, inMemorySnapshot: Bool = false) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
         self.inMemorySnapshot = inMemorySnapshot
@@ -853,15 +853,17 @@ final class LlamaInference: @unchecked Sendable {
                     // would otherwise skip `llama_expert_stream` anyway).
                     plannedExpertCacheBytes = cache.cacheBytes
                     plannedExpertPrefetch = cache.prefetch
-                    plannedExpertPrefetchCap = cache.slots
+                    plannedExpertPrefetchCap = ExpertStreamSpec.resolvedPrefetchCap(
+                        slots: cache.slots, cap: requestedPrefetchCap, deviceCache: true)
                     FileLogger.shared.info(
-                        "expert cache: device (\(cache.cacheBytes / (1024 * 1024)) MB in a Metal bank), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots)))\(draftNote), holding back \(reserveBytes / (1024 * 1024)) MB")
+                        "expert cache: device (\(cache.cacheBytes / (1024 * 1024)) MB in a Metal bank), prefetch \(cache.prefetch ? "on" : "off") (cap \(plannedExpertPrefetchCap))\(draftNote), holding back \(reserveBytes / (1024 * 1024)) MB")
                 } else {
                     plannedExpertSlots = cache.slots
                     plannedExpertPrefetch = cache.prefetch
-                    plannedExpertPrefetchCap = cache.slots
+                    plannedExpertPrefetchCap = ExpertStreamSpec.resolvedPrefetchCap(
+                        slots: cache.slots, cap: requestedPrefetchCap)
                     FileLogger.shared.info(
-                        "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(ExpertStreamSpec.resolvedPrefetchCap(slots: cache.slots)))\(draftNote), holding back \(reserveBytes / (1024 * 1024)) MB")
+                        "expert cache: \(cache.slots) slots/layer (~\(cache.cacheBytes / (1024 * 1024)) MB), prefetch \(cache.prefetch ? "on" : "off") (cap \(plannedExpertPrefetchCap))\(draftNote), holding back \(reserveBytes / (1024 * 1024)) MB")
                 }
             }
             if draftSlots > 0 {
@@ -971,8 +973,7 @@ final class LlamaInference: @unchecked Sendable {
         // MoE with a calibrated slice size (see ExpertStreamSpec).
         ctxParams.expert_cache_slots = Int32(plannedExpertSlots)
         ctxParams.expert_prefetch = plannedExpertPrefetch
-        ctxParams.expert_prefetch_cap = Int32(
-            ExpertStreamSpec.resolvedPrefetchCap(slots: plannedExpertPrefetchCap))
+        ctxParams.expert_prefetch_cap = Int32(plannedExpertPrefetchCap)
         // Device expert cache (fork `llama_moe_cache`). Zero keeps the CPU slot
         // path; a non-zero size moves the same budget into a Metal bank that the
         // expert matmuls read, so the graph stops splitting per layer.
@@ -982,8 +983,7 @@ final class LlamaInference: @unchecked Sendable {
         // The fork queues the reads without blocking and flushes them before the
         // next layer's plan, so a wrong prediction costs a slot, not a stall.
         ctxParams.moe_cache_prefetch = plannedExpertPrefetch
-        ctxParams.moe_cache_prefetch_cap = Int32(
-            ExpertStreamSpec.resolvedPrefetchCap(slots: plannedExpertPrefetchCap))
+        ctxParams.moe_cache_prefetch_cap = Int32(plannedExpertPrefetchCap)
 
         // Determine the number of MTP output slots. When mtpHeads is explicitly
         // set (non-zero), honour that. Otherwise query the model's GGUF metadata
@@ -1397,13 +1397,11 @@ final class LlamaInference: @unchecked Sendable {
         // recreate would silently drop the streamed MoE back to mapping reads.
         ctxParams.expert_cache_slots = Int32(expertCacheSlots)
         ctxParams.expert_prefetch = expertPrefetch
-        ctxParams.expert_prefetch_cap = Int32(
-            ExpertStreamSpec.resolvedPrefetchCap(slots: expertPrefetchCap))
+        ctxParams.expert_prefetch_cap = Int32(expertPrefetchCap)
         ctxParams.moe_cache_size = expertCacheBytes
         ctxParams.moe_cache_cpu_share = 0
         ctxParams.moe_cache_prefetch = expertPrefetch
-        ctxParams.moe_cache_prefetch_cap = Int32(
-            ExpertStreamSpec.resolvedPrefetchCap(slots: expertPrefetchCap))
+        ctxParams.moe_cache_prefetch_cap = Int32(expertPrefetchCap)
         // Target stays a NORMAL context; give it the recurrent-state ring for
         // cheap draft rollback when MTP is requested (see init()).
         if useMtp {

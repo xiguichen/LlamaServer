@@ -18,6 +18,8 @@ struct ServerLaunchState: Codable, Equatable {
     var useFullExpertBank: Bool
     var useLargePrefillBatch: Bool
     var useInMemorySnapshot: Bool
+    /// Per-layer expert read-ahead cap (`ExpertStreamSpec.prefetchCapChoices`).
+    var expertPrefetchCap: Int
     var kvCacheType: String
     var longContextYarn: Bool
     var selectedModelName: String?
@@ -28,6 +30,7 @@ struct ServerLaunchState: Codable, Equatable {
         case useFullExpertBank
         case useLargePrefillBatch
         case useInMemorySnapshot
+        case expertPrefetchCap
         case kvCacheType, longContextYarn, selectedModelName, wasRunning
     }
 
@@ -39,6 +42,7 @@ struct ServerLaunchState: Codable, Equatable {
          useFullExpertBank: Bool = false,
          useLargePrefillBatch: Bool = false,
          useInMemorySnapshot: Bool = false,
+         expertPrefetchCap: Int = ExpertStreamSpec.prefetchCap,
          kvCacheType: String,
          longContextYarn: Bool,
          selectedModelName: String?,
@@ -51,6 +55,7 @@ struct ServerLaunchState: Codable, Equatable {
         self.useFullExpertBank = useFullExpertBank
         self.useLargePrefillBatch = useLargePrefillBatch
         self.useInMemorySnapshot = useInMemorySnapshot
+        self.expertPrefetchCap = expertPrefetchCap
         self.kvCacheType = kvCacheType
         self.longContextYarn = longContextYarn
         self.selectedModelName = selectedModelName
@@ -70,6 +75,7 @@ struct ServerLaunchState: Codable, Equatable {
         useFullExpertBank = try c.decodeIfPresent(Bool.self, forKey: .useFullExpertBank) ?? false
         useLargePrefillBatch = try c.decodeIfPresent(Bool.self, forKey: .useLargePrefillBatch) ?? false
         useInMemorySnapshot = try c.decodeIfPresent(Bool.self, forKey: .useInMemorySnapshot) ?? false
+        expertPrefetchCap = try c.decodeIfPresent(Int.self, forKey: .expertPrefetchCap) ?? ExpertStreamSpec.prefetchCap
         kvCacheType = try c.decode(String.self, forKey: .kvCacheType)
         longContextYarn = try c.decode(Bool.self, forKey: .longContextYarn)
         selectedModelName = try c.decodeIfPresent(String.self, forKey: .selectedModelName)
@@ -85,6 +91,7 @@ struct ServerLaunchState: Codable, Equatable {
         useFullExpertBank: false,
         useLargePrefillBatch: false,
         useInMemorySnapshot: false,
+        expertPrefetchCap: ExpertStreamSpec.prefetchCap,
         kvCacheType: "q8_0",
         longContextYarn: false,
         selectedModelName: nil,

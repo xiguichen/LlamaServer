@@ -101,6 +101,8 @@ final class ServerViewModel: ObservableObject {
     @Published var useDeviceExpertCache: Bool = false
     /// Read the next layer's predicted experts while this layer computes.
     @Published var useExpertPrefetch: Bool = true
+    /// Per-layer read-ahead cap (`ExpertStreamSpec.prefetchCapChoices`).
+    @Published var expertPrefetchCap: Int = ExpertStreamSpec.prefetchCap
     /// Spend all leftover KV budget on the device expert bank instead of
     /// capping it at the measured 32 slots/layer. Opt-in, default off; only
     /// affects the device cache path (`useDeviceExpertCache`).
@@ -162,6 +164,7 @@ final class ServerViewModel: ObservableObject {
         useMtp = launch.useMtp
         useDeviceExpertCache = launch.useDeviceExpertCache
         useExpertPrefetch = launch.useExpertPrefetch
+        expertPrefetchCap = launch.expertPrefetchCap
         useFullExpertBank = launch.useFullExpertBank
         useLargePrefillBatch = launch.useLargePrefillBatch
         useInMemorySnapshot = launch.useInMemorySnapshot
@@ -234,6 +237,7 @@ final class ServerViewModel: ObservableObject {
             useFullExpertBank: useFullExpertBank,
             useLargePrefillBatch: useLargePrefillBatch,
             useInMemorySnapshot: useInMemorySnapshot,
+            expertPrefetchCap: expertPrefetchCap,
             kvCacheType: kvCacheType,
             longContextYarn: longContextYarn,
             selectedModelName: selectedModel?.name,
@@ -453,6 +457,7 @@ final class ServerViewModel: ObservableObject {
         let useMtp = self.useMtp
         let deviceExpertCache = self.useDeviceExpertCache
         let expertPrefetch = self.useExpertPrefetch
+        let prefetchCap = self.expertPrefetchCap
         let fullExpertBank = self.useFullExpertBank
         let largePrefillBatch = self.useLargePrefillBatch
         let inMemorySnapshot = self.useInMemorySnapshot
@@ -467,6 +472,7 @@ final class ServerViewModel: ObservableObject {
                                                  expertPrefetch: expertPrefetch,
                                                  fullExpertBank: fullExpertBank,
                                                  largePrefillBatch: largePrefillBatch,
+                                                 prefetchCap: prefetchCap,
                                                  inMemorySnapshot: inMemorySnapshot)
         // Toggling only the automatic snapshot storage (memory vs disk) changes
         // the engine cache key (so the engine reloads) but NOT the persisted
@@ -477,6 +483,7 @@ final class ServerViewModel: ObservableObject {
             yarnLongContext: yarnLongContext, useMtp: useMtp,
             deviceExpertCache: deviceExpertCache, expertPrefetch: expertPrefetch,
             fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch,
+            prefetchCap: prefetchCap,
             inMemorySnapshot: false)
         let reloadPreservesSnapshot = loadedModelKey == modelKey ||
             loadedModelKey == diskSnapshotConfigKey ||
@@ -563,7 +570,7 @@ final class ServerViewModel: ObservableObject {
             }
             do {
                 let engineStart = Date()
-                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch, fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch, inMemorySnapshot: inMemorySnapshot)
+                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch, expertPrefetchCap: prefetchCap, fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch, inMemorySnapshot: inMemorySnapshot)
                 engine.setPaused(initiallyPaused)
                 let engineSeconds = Date().timeIntervalSince(engineStart)
                 let server = LlamaHTTPServer(inference: engine)

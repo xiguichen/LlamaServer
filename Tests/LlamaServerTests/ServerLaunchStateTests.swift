@@ -31,6 +31,7 @@ final class ServerLaunchStateTests: XCTestCase {
             useFullExpertBank: true,
             useLargePrefillBatch: true,
             useInMemorySnapshot: true,
+            expertPrefetchCap: 16,
             kvCacheType: "q4_0",
             longContextYarn: true,
             selectedModelName: "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
@@ -118,5 +119,6 @@ final class ServerLaunchStateTests: XCTestCase {
         XCTAssertFalse(restored.useFullExpertBank)
         XCTAssertFalse(restored.useLargePrefillBatch)
         XCTAssertFalse(restored.useInMemorySnapshot)
+        XCTAssertEqual(restored.expertPrefetchCap, ExpertStreamSpec.prefetchCap)
     }
 }

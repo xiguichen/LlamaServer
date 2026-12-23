@@ -144,6 +144,13 @@ struct ContentView: View {
             Toggle("Expert read-ahead (MoE)", isOn: $viewModel.useExpertPrefetch)
                 .disabled(viewModel.isRunning || viewModel.isBusy)
                 .font(.caption)
+            Picker("Read-ahead cap (experts/layer)", selection: $viewModel.expertPrefetchCap) {
+                ForEach(ExpertStreamSpec.prefetchCapChoices, id: \.self) { cap in
+                    Text("\(cap)").tag(cap)
+                }
+            }
+            .disabled(viewModel.isRunning || viewModel.isBusy || !viewModel.useExpertPrefetch)
+            .font(.caption)
             Toggle("Full expert bank (MoE, device cache only)", isOn: $viewModel.useFullExpertBank)
                 .disabled(viewModel.isRunning || viewModel.isBusy)
                 .font(.caption)

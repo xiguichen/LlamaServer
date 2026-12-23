@@ -34,14 +34,27 @@ enum ExpertStreamSpec {
     /// the context plan's own headroom.
     static let safetyBytes = 256 * 1024 * 1024
 
-    /// Fork default `min(4, slots/2)`; 4 was the best measured cap.
+    /// Fork default `min(4, slots/2)`; 4 was the best measured cap on the
+    /// fork's Linux runs. The device read-ahead cap is a launch setting
+    /// (`prefetchCapChoices`) so it can be A/B'd on the phone: LES
+    /// (MobiInfer-Android) measured a budget of 8–10 best on an iPad, and the
+    /// fork merges the predictions of every row of a ubatch under one cap, so
+    /// a 3-row MTP verify reads ahead at most `cap` of its up to 24 experts.
     static let prefetchCap = 4
 
-    /// Per-layer read-ahead cap for a given slot count. The fork's own default
-    /// is `min(4, slots/2)`; never queue more experts than the cache can make
-    /// room for.
-    static func resolvedPrefetchCap(slots: Int) -> Int {
-        slots > 0 ? min(prefetchCap, max(1, slots / 2)) : 0
+    /// Read-ahead caps offered in the UI; the first is the default.
+    static let prefetchCapChoices = [4, 8, 16, 24]
+
+    /// Per-layer read-ahead cap. Never queue more experts than half the room
+    /// the cache has for a layer: `slots` per layer on the CPU path, and
+    /// `slots × trunkLayers` group slices on the device bank, which shares one
+    /// pool across the trunk layers.
+    static func resolvedPrefetchCap(slots: Int, cap: Int = prefetchCap,
+                                    deviceCache: Bool = false,
+                                    trunkLayers: Int = qwen4TrunkLayers) -> Int {
+        guard slots > 0 else { return 0 }
+        let room = deviceCache ? slots * max(1, trunkLayers) : slots
+        return min(max(1, cap), max(1, room / 2))
     }
 
     /// Fork pattern (`LLM_FFN_EXPS_REGEX`): every routed-expert weight.

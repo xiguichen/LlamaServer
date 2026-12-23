@@ -17,6 +17,7 @@ final class EngineConfigSpecTests: XCTestCase {
                      prefetch: Bool = true,
                      fullBank: Bool = false,
                      largeBatch: Bool = false,
+                     prefetchCap: Int = ExpertStreamSpec.prefetchCap,
                      inMemorySnapshot: Bool = false,
                      path: String = "m.gguf") -> String {
         EngineConfigSpec.cacheKey(modelPath: path, contextSize: ctx,
@@ -25,6 +26,7 @@ final class EngineConfigSpecTests: XCTestCase {
                                   expertPrefetch: prefetch,
                                   fullExpertBank: fullBank,
                                   largePrefillBatch: largeBatch,
+                                  prefetchCap: prefetchCap,
                                   inMemorySnapshot: inMemorySnapshot)
     }
 
@@ -54,6 +56,11 @@ final class EngineConfigSpecTests: XCTestCase {
                        "large prefill batch must be part of the key, else the toggle is ignored on restart")
         XCTAssertFalse(base == key(false, inMemorySnapshot: true),
                        "in-memory snapshot mode must be part of the key, else the toggle is ignored on restart")
+        XCTAssertFalse(base == key(false, prefetchCap: 8),
+                       "read-ahead cap must be part of the key, else the A/B measures one cap twice")
+        XCTAssertEqual(key(false, prefetchCap: 8, inMemorySnapshot: true),
+                       "m.gguf|131072|q8_0|true|false|false|true|prefetchCap8|inMemorySnapshot",
+                       "the in-memory suffix stays last so the disk-key comparison still works")
     }
 
     func testDefaultKeyStaysStableForExistingSnapshots() {
