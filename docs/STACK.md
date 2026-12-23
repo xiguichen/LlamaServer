@@ -91,7 +91,7 @@ the fastest way to re-derive the KV budget.
 
 | Framework | Link | Version we use | Wired in |
 |---|---|---|---|
-| **llama.cpp** | <https://github.com/xiguichen/llama.cpp> | `b13146` (pinned in `.github/workflows/build.yml`) | `scripts/fetch-llama-xcframework.sh` → `vendor/llama.xcframework` (gitignored), linked in `project.yml` |
+| **llama.cpp** | <https://github.com/xiguichen/llama.cpp> | `b13148` (pinned in `.github/workflows/build.yml`) | `scripts/fetch-llama-xcframework.sh` → `vendor/llama.xcframework` (gitignored), linked in `project.yml` |
 | **Telegraph** | <https://github.com/Building42/Telegraph> | SwiftPM `from: "0.30.0"` (no lockfile is committed) | `project.yml` → `packages:` |
 | **XcodeGen** | <https://github.com/yonaskolb/XcodeGen> | whatever `brew install xcodegen` resolves | `.github/workflows/build.yml` → `xcodegen generate` |
 
@@ -113,7 +113,7 @@ The whole engine runs in-process: `import llama`, no separate server binary.
   `llama-<tag>-xcframework.zip` + `.sha256` + `VERSION` assets, then point this
   app at it by setting `LLAMA_TAG=<tag>` (or letting `latest` advance). Do not
   hand-patch the vendored framework; the fork release is the source of truth.
-  The current pin is **`b13146`**, which makes both MoE caches context-type
+  The current pin is **`b13148`**, which tracks read-ahead precision and adapts the read-ahead cap per layer (`docs/MOE-STREAMING.md`, *Gaps* 1), on top of `b13146`, which makes both MoE caches context-type
   aware (the target caches the 40 trunk layers, the MTP draft caches only its
   nextn layer) and skips/crops unused rows in qwen4exp's MTP draft graph, on
   top of `b13143`'s overlapped half-ring uploads, `b13142`'s contiguous

@@ -22,7 +22,7 @@ on `macos-latest` without an Apple ID download (`xcodes`/`sinoru/actions-setup-x
 ## Build & test
 
 - CI triggers on `push` to `main` or `master`, on `pull_request`, and manual `workflow_dispatch`.
-- Manual runs: `workflow_dispatch` inputs `runner` (only `macos-latest` while `xcode-27` is commented out) and `llama_tag` (default `b13146`; `latest` or any fork release tag also works).
+- Manual runs: `workflow_dispatch` inputs `runner` (only `macos-latest` while `xcode-27` is commented out) and `llama_tag` (default `b13148`; `latest` or any fork release tag also works).
 
 ### Build job (tests + build)
 

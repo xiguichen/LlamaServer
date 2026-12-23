@@ -17,9 +17,9 @@ on:
         required: false
         default: macos-latest
       llama_tag:
-        description: "Fork release tag with an xcframework.zip asset, or latest (default b13146: MTP-aware MoE caches + GPU-fault fixes)"
+        description: "Fork release tag with an xcframework.zip asset, or latest (default b13148: adaptive MoE read-ahead + MTP-aware MoE caches)"
         required: false
-        default: "b13146"
+        default: "b13148"
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
       - name: Build and test
         uses: ./.github/actions/build-ios
         with:
-          llama_tag: ${{ github.event.inputs.llama_tag || 'b13146' }}
+          llama_tag: ${{ github.event.inputs.llama_tag || 'b13148' }}
 
   # build-fallback:
   #   name: Build unsigned IPA (macos-latest fallback)
@@ -55,4 +55,4 @@ jobs:
   #     - name: Build and test (fallback)
   #       uses: ./.github/actions/build-ios
   #       with:
-  #         llama_tag: ${{ github.event.inputs.llama_tag || 'b13146' }}
+  #         llama_tag: ${{ github.event.inputs.llama_tag || 'b13148' }}
