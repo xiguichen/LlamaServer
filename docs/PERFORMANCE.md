@@ -664,6 +664,108 @@ rate 64–81% of rounds, from `hits`/`rounds`, no round without a draft).
   within noise and the +33–34% at 7.6k/32k is the clearer gain.
 
 
+### Qwen4-35B-A3B 2026-12-23: all four configurations, full data
+
+One model (`Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf`), same four prompts
+(targets 200 / 8,000 / 16,000 / 32,000; actual 210 / 7,567 / 15,960 / 31,960),
+128 generated tokens, `temperature: 0`, `finish=length`, `reused=0`, one rep,
+one client, snapshots on disk, YaRN off, prefetch ON (cap 4), batch 1,024.
+Result JSONs are in `.superpowers/bench/results/` (not committed).
+
+**Configurations** (the only things that differ):
+
+| id | A: baseline | B: full bank ON | C: MTP ON, 262k (**crashed**) | D: MTP ON, 132k |
+|---|---|---|---|---|
+| started (local) | 10:52 | 11:12 | 13:17 | 13:56 |
+| build | `d4e2788` | `d4e2788` | `d4e2788` | `7619c36` |
+| result JSON | `20261223-025224` | `20261223-031204` | `20261223-051707` | `20261223-055654` |
+| MTP | **OFF** | **OFF** | **ON** | **ON** |
+| full expert bank | **OFF** | **ON** | **OFF** | **OFF** |
+| expert bank (Metal) | 2,160 MB | 4,051 MB | 1,958 MB (+55 MB draft) | 2,160 MB (+55 MB draft) |
+| holding back | 2,416 MB | 4,307 MB | 2,269 MB | 2,472 MB |
+| context | 132,214 | 132,214 | **262,144** | 132,214 |
+| KV B/token | 5,760 | 5,760 | 6,336 | 6,336 |
+| kv slack | 1,937 MB | **46 MB** | 26 MB | 608 MB |
+| outcome | 4/4 cases | 4/4 cases | **2/4, server died in case 3** | 4/4 cases |
+
+**Prefill** (identical measurement in all runs):
+
+| prompt | A prefill s / t/s | B prefill s / t/s | C prefill s / t/s | D prefill s / t/s |
+|---|---|---|---|---|
+| 210 | 5.29 / 39.7 | 6.33 / 33.2 | 5.84 / 36.0 | 5.41 / 38.8 |
+| 7,567 | 56.32 / 134.4 | 60.99 / 124.1 | 62.22 / 121.6 | 59.54 / 127.1 |
+| 15,960 | 122.48 / 130.3 | 136.09 / 117.3 | — (crashed) | 129.95 / 122.8 |
+| 31,960 | 246.76 / 129.5 | 253.71 / 126.0 | — | 261.17 / 122.4 |
+
+**Generation, plain path** (A and B; ms per decode step; `sample` 0.08–0.20,
+`emit` 0.01–0.02, `other` 0 in every case):
+
+| prompt | | gen s | gen t/s | `gpu-wait` | `decode` | `wall` |
+|---|---|---|---|---|---|---|
+| 210 | A | 15.53 | 8.24 | 7.60 | 113.63 | 121.34 |
+| 210 | B | 16.24 | 7.88 | 8.90 | 117.84 | 126.89 |
+| 7,567 | A | 18.17 | 7.05 | 8.78 | 132.95 | 141.94 |
+| 7,567 | B | 15.22 | 8.41 | 9.69 | 109.07 | 118.91 |
+| 15,960 | A | 16.02 | 7.99 | 7.70 | 117.37 | 125.19 |
+| 15,960 | B | 15.89 | 8.06 | 8.41 | 115.47 | 124.10 |
+| 31,960 | A | 18.41 | 6.95 | 8.64 | 135.02 | 143.82 |
+| 31,960 | B | 15.70 | 8.15 | 8.24 | 114.33 | 122.67 |
+
+**Generation, MTP path** (C and D; ms per speculative **round**, so `wall` is
+not comparable to the plain per-step `wall`; 128 tokens emitted per case):
+
+| prompt | | gen s | gen t/s | rounds | rounds with ≥1 accepted | hit % | accepted drafts | depth | tok/round | `draft` | `verify` | `draft-gpu` | `verify-gpu` | `sample` | `wall` |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 210 | C | 25.80 | 4.96 | 127 | 0 | **0** | 0 | **0.00** | 1.01 | 5.62 | 174.50 | 13.84 | 8.92 | 0.26 | 203.17 |
+| 210 | D | 13.62 | 9.40 | 53 | 43 | 81 | 75 | 1.42 | 2.42 | 18.19 | 211.34 | 14.97 | 11.83 | 0.54 | 256.91 |
+| 7,567 | C | 24.99 | 5.12 | 105 | 20 | **19** | 22 | **0.21** | 1.22 | 9.02 | 204.35 | 14.37 | 10.11 | 0.13 | 238 |
+| 7,567 | D | 13.61 | 9.41 | 60 | 42 | 70 | 67 | 1.12 | 2.13 | 12.50 | 188.91 | 14.58 | 10.24 | 0.51 | 226.79 |
+| 15,960 | D | 14.49 | 8.83 | 61 | 39 | 63 | 66 | 1.08 | 2.10 | 13.60 | 197.19 | 15.11 | 11.07 | 0.55 | 237.57 |
+| 31,960 | D | 13.72 | 9.33 | 59 | 43 | 72 | 69 | 1.17 | 2.17 | 13.76 | 192.36 | 15.13 | 10.80 | 0.38 | 232.49 |
+
+(`tok/round` = 128 / rounds, `hit %` = rounds with ≥1 accepted draft / rounds;
+every round attempted a draft, `no_draft` = 0. `verify` is the whole verify
+phase and `verify-gpu` its GPU part; MTP `emit` 0.01–0.03, `host` 0.01–0.04.)
+
+**Summary: effective ms per generated token** (`gen_s` / 128) and rates
+versus baseline A:
+
+| prompt | A baseline | B full bank ON | D MTP ON (132k) | B vs A gen | D vs A gen | B vs A prefill | D vs A prefill |
+|---|---|---|---|---|---|---|---|
+| 210 | 121.3 ms, 8.24 t/s | 126.9 ms, 7.88 t/s | 106.4 ms, **9.40 t/s** | −4% | **+14%** | −16% | −2% |
+| 7,567 | 141.9 ms, 7.05 t/s | 118.9 ms, 8.41 t/s | 106.3 ms, **9.41 t/s** | +19% | **+33%** | −8% | −5% |
+| 15,960 | 125.2 ms, 7.99 t/s | 124.1 ms, 8.06 t/s | 113.2 ms, **8.83 t/s** | +1% | **+11%** | −10% | −6% |
+| 31,960 | 143.8 ms, 6.95 t/s | 122.7 ms, 8.15 t/s | 107.2 ms, **9.33 t/s** | +17% | **+34%** | −3% | −5% |
+| mean | 133.1 ms, 7.56 t/s | 123.1 ms, 8.12 t/s | 108.3 ms, **9.24 t/s** | +7% | **+22%** | −9% | −5% |
+
+**Findings**
+
+- **MTP ON (D) is the fastest generation** at 8.8–9.4 t/s, +22% mean over A and
+  +14% over B, at a prefill cost of ~5% (the draft context mirrors every prompt
+  chunk). B (full bank) is +7% mean generation for −9% prefill and leaves only
+  46 MB kv slack, so D buys more generation with 608 MB slack.
+- **Draft acceptance in D is moderate**: depth 1.08–1.42 of a possible 2, hit
+  rate 63–81%, 2.1–2.4 tokens per round. A round costs ~227–257 ms (`draft`
+  + `verify`, ~82–84% of it verify), versus ~121–144 ms for one plain step.
+- **Run C's acceptance was broken**: 0% at 210 tokens and 19% at 7.6k
+  (depth 0.00 / 0.21; ≈1 token per round, so MTP was pure overhead: 4.96 /
+  5.12 t/s, 40–27% **slower** than plain). D at 132k hits 63–81%. C and D
+  differ in context (262k vs 132k), bank (1,958 vs 2,160 MB), kv slack (26 vs
+  608 MB) **and** build (`d4e2788` vs `7619c36`), so the cause of the low
+  acceptance (and of C's crash at 16k) is not isolated. The only code change
+  between them (`n_embd_out` sizing) is a no-op for this model
+  (`n_embd_out == n_embd == 2048`). Treat 262k + MTP as **unsupported until
+  re-tested**: re-run `--contexts 200,8000,16000` at 262,144 on `7619c36` to
+  tell build from context.
+- **Noise**: single sample per case, A→B→D span ~3 h with thermals
+  uncontrolled (~30% swing recorded for this device). A's gen at 7.6k and
+  32k (7.05 / 6.95) is its low end; A's own range is 6.95–8.24 t/s. Gaps under
+  ~5% (all prefill deltas except 210 tokens, B vs A at 16k) are within noise.
+- **Not measured**: full bank **and** MTP together; repeats (`--repeats 3`);
+  an MTP-OFF run on `7619c36` (A and B are on `d4e2788`, so build and MTP
+  are confounded in D vs A, though only the MTP engine path differs between
+  the builds).
+
 ### KV cache and prefix reuse
 
 Reuse works, including across the periodic context recreate:
