@@ -108,6 +108,10 @@ final class LlamaInference: @unchecked Sendable {
     /// restore. Measure with the method in `docs/PERFORMANCE.md`.
     private let mtpMaxDraft = 2
 
+    /// Per-round draft depth in `1...mtpMaxDraft`, chosen online from the
+    /// measured round cost and acceptance (`MtpDepthController`). Kept across
+    /// requests so a turn starts from the previous turn's estimates.
+    private lazy var mtpDepthController = MtpDepthController(maxDepth: mtpMaxDraft)
     /// Whether to use Multi-Token Prediction (MTP). When enabled the model
     /// predicts multiple future tokens per forward pass, which can increase
     /// throughput on supported models.
@@ -3346,7 +3350,7 @@ final class LlamaInference: @unchecked Sendable {
                         if Int(nextPos) + mtpMaxDraft + 1 >= contextSize { finishReason = "context_full"; break }
                         genTokens += 1
                         let roundStart = CFAbsoluteTimeGetCurrent()
-
+                        let roundDepth = mtpDepthController.choose()
                         // 1) Draft: chain up to mtpMaxDraft tokens through the
                         //    MTP head. The chained draft is self-conditioned
                         //    (its h comes from the draft's own output), so a
@@ -3386,7 +3390,7 @@ final class LlamaInference: @unchecked Sendable {
                             phaseSample += CFAbsoluteTimeGetCurrent() - phaseDraftSampleStart
                             if cand0 != -1, !llama_vocab_is_eog(vocab, cand0), (!MtpSpec.gateEnabled || draftConfidence(cand0) >= MtpSpec.pMin) {
                                 drafts.append(cand0)
-                                if mtpMaxDraft > 1 {
+                                if roundDepth > 1 {
                                     let phaseChainStart = CFAbsoluteTimeGetCurrent()
                                     // Self-conditioning: the draft's own h for
                                     // the row it just decoded (the last row of
@@ -3596,9 +3600,12 @@ final class LlamaInference: @unchecked Sendable {
                             }
                         }
 
+                        let roundWall = CFAbsoluteTimeGetCurrent() - roundStart
                         phaseStats.record(draft: phaseDraft, verify: phaseVerify, sample: phaseSample,
                                           draftGpu: phaseDraftGpu, verifyGpu: phaseVerifyGpu,
-                                          emit: phaseEmit, wall: CFAbsoluteTimeGetCurrent() - roundStart)
+                                          emit: phaseEmit, wall: roundWall)
+                        mtpDepthController.record(depth: roundDepth, proposed: drafts.count,
+                                                  accepted: step.accepted, wallSeconds: roundWall)
 
                         if stopped { break }
                         if firstStopRow != nil {
@@ -3624,6 +3631,7 @@ final class LlamaInference: @unchecked Sendable {
             let hitPct = mtpRounds > 0 ? (mtpHits * 100 / mtpRounds) : 0
             let avgDepth = Double(mtpAccepted) / Double(max(1, mtpRounds))
             FileLogger.shared.info("MTP stats: rounds=\(mtpRounds) hits=\(mtpHits) (\(hitPct)%) accepted=\(mtpAccepted) depth=\(String(format: "%.2f", avgDepth)) no-draft=\(mtpNoDraft) attempts=\(mtpAttempts) emitted=\(generated); \(phaseStats.summary())")
+            FileLogger.shared.info("MTP depth: \(mtpDepthController.summary())")
 
             // The two-context speculative path manages KV positions explicitly,
             // but the round bookkeeping above reconstructs exactly what ended up

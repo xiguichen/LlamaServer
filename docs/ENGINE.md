@@ -199,19 +199,36 @@ by an explicit count) and the verify batch `maxDraft + 1`.
 
 ### Depth
 
-`mtpMaxDraft = 2` (hard-coded, no UI toggle; raised from 1 on 2026-10-19). The
-round machinery is depth-N capable (chained drafts, N-row verify, draft seed
-rows). A deeper chain adds a chained draft decode and another verify row, so its
-marginal gain fades as context grows. The measured depth-1/depth-2 comparison
-and the rationale for keeping 2 are in `docs/PERFORMANCE.md` — do not restate
-the numbers here.
+`mtpMaxDraft = 2` (hard-coded, no UI toggle; raised from 1 on 2026-10-19) is the
+**ceiling**. The round machinery is depth-N capable (chained drafts, N-row
+verify, draft seed rows). A deeper chain adds a chained draft decode and another
+verify row, so its marginal gain fades as context grows. The measured
+depth-1/depth-2 comparison is in `docs/PERFORMANCE.md` — do not restate the
+numbers here.
+
+**Adaptive depth (2026-12-23).** Each round's depth in `1...mtpMaxDraft` comes
+from `MtpDepthController` (pure, `MtpDepthControllerTests`). It keeps an EWMA
+of the round wall time per depth and of each draft position's conditional
+acceptance, and picks the depth maximising `E[tokens | k] / T(k)` with
+`E[tokens | k] = 1 + Σ_{i<k} Π_{j≤i} p_j`. Each depth gets 3 warmup rounds,
+the other depth is explored once every 16 rounds, and a switch needs a 3% lead.
+The controller lives on the `LlamaInference` instance, so its estimates carry
+across requests. It is lossless, because only the number of drafted tokens
+changes. On the streamed MoE a wider verify batch reads more experts from flash
+(MobiInfer-Android PR #146 measured misses growing ~`rows^0.85`), so the best
+depth depends on context and content. A depth-1 round skips the chained draft
+decode and is the same path the gate's chain cut already used.
+`MTP depth:` logs the per-depth rounds, wall, expected t/s, acceptance and the
+current pick after each generation. **Unmeasured on device:** next, an MTP run
+via `scripts/bench.py` compared against Run E in `PERFORMANCE.md`.
 
 The MTP path also pays a prefill cost: it mirrors each prompt chunk into the
 draft context (`mirrorPromptChunkIntoDraft`).
 
 ### One round
 
-1. Draft up to `mtpMaxDraft` tokens with the `draft` context
+1. Draft up to the round's depth (`MtpDepthController.choose()`, at most
+   `mtpMaxDraft`) tokens with the `draft` context
    (`LLAMA_CONTEXT_TYPE_MTP`). The draft token is a greedy `MtpSpec.argmax`
    (vDSP) over `llama_get_logits_ith(dft, -1)`.
 2. The confidence gate (`MtpSpec.draftConfidence >= MtpSpec.pMin`) is **off**:
