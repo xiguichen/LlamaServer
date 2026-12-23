@@ -10,6 +10,53 @@ that device's logs, with the reproducing query for each.
 Anything not measured here is labelled **open question**. Add rows as they are
 measured; do not replace a measurement with a theory.
 
+## Latest results: Qwen4-35B-A3B on device (2026-12-23)
+
+Model `Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf`, `scripts/bench.py`
+(prompts 210 / 7,567 / 15,960 / 31,960 tokens, 128 generated, `temperature: 0`),
+q4_0 KV, batch 1,024, prefetch ON, YaRN off, snapshots on disk, one rep, one
+client. Full per-case data, phase timings and caveats are in
+[Qwen4-35B-A3B 2026-12-23: all four configurations, full data](#qwen4-35b-a3b-2026-12-23-all-four-configurations-full-data)
+and [the 262k re-run](#qwen4-35b-a3b-mtp-on-at-262144-context-re-run-on-7619c36-2026-12-23).
+
+| run | MTP | full expert bank | bank | context | kv slack | build | outcome |
+|---|---|---|---|---|---|---|---|
+| A | OFF | **OFF** | 2,160 MB | 132k | 1,937 MB | `d4e2788` | 4/4 |
+| B | OFF | **ON** | 4,051 MB | 132k | 46 MB | `d4e2788` | 4/4 |
+| C | ON | OFF | 1,958 MB | 262k | 26 MB | `d4e2788` | **crashed in case 3** (acceptance 0–19%) |
+| D | ON | OFF | 2,160 MB | 132k | 608 MB | `7619c36` | 4/4 |
+| E | ON | OFF | 1,958 MB | 262k | 26 MB | `7619c36` | 4/4 |
+
+Generation (t/s) and prefill (t/s):
+
+| prompt | gen A | gen B | gen C | gen D | gen E | prefill A | prefill B | prefill C | prefill D | prefill E |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 210 | 8.24 | 7.88 | 4.96 | 9.40 | 8.87 | 39.7 | 33.2 | 36.0 | 38.8 | 39.0 |
+| 7,567 | 7.05 | 8.41 | 5.12 | 9.41 | 8.97 | 134.4 | 124.1 | 121.6 | 127.1 | 123.9 |
+| 15,960 | 7.99 | 8.06 | — | 8.83 | 8.93 | 130.3 | 117.3 | — | 122.8 | 115.9 |
+| 31,960 | 6.95 | 8.15 | — | 9.33 | 8.66 | 129.5 | 126.0 | — | 122.4 | 112.9 |
+| **mean gen** | 7.56 | 8.12 | — | **9.24** | 8.86 | | | | | |
+| gen vs A | | +7% | | **+22%** | +17% | | | | | |
+
+MTP acceptance (D / E): hit rate 63–81% / 65–78%, accepted depth 1.08–1.42 /
+1.05–1.23 of a possible 2, 2.1–2.4 tokens per round.
+
+**Conclusions** (single samples; gaps under ~5% are inside the ~30% thermal
+swing recorded for this device):
+
+1. **MTP ON is the best generation setting**: +22% mean at 132k (D) and +17% at
+   262k (E) over the plain baseline, for 5–13% lower prefill.
+2. **Full bank ON (B)** gives +7% generation for −9% prefill and leaves only
+   46 MB kv slack; MTP ON gives more generation without that memory cost.
+3. **262k context costs ~4% generation and 3–8% prefill** versus 132k with MTP
+   on (E vs D), growing with prompt length; still usable.
+4. **Run C's crash and near-zero draft acceptance are not root-caused**: the
+   identical 262k config on `7619c36` (E) ran clean. The `n_embd_out` change in
+   `7619c36` is a no-op for this model, so the crash is either fixed by another
+   change in that build or intermittent; watch for a recurrence (`ENGINE.md`).
+5. **Not measured**: full bank together with MTP, repeats (`--repeats 3`), MTP
+   OFF on `7619c36`.
+
 ## Rig
 
 Baseline rig for the tables below unless a section says otherwise (2026-10-18):
