@@ -533,7 +533,8 @@ GPU resets. Thermal state not controlled; single sample, not an A/B.
 | context | **132,214** tokens (requested 132,214) |
 | KV | q4_0, **5,760 B/token** |
 | batch | 1,024 (fast prefill true, kv slack 1,937 MB, swa_window 0, swa_full on) |
-| expert cache | device expert cache ON (2,160 MB Metal bank, 32 pinned 2 MiB read slots, direct I/O, 8 threads), prefetch ON (cap 4), holding back 2,416 MB; full bank OFF |
+| full expert bank | **OFF (disabled)**: experts stream from disk through the 2,160 MB cache; compare only against other full-bank-OFF runs |
+| expert cache | device expert cache ON (2,160 MB Metal bank, 32 pinned 2 MiB read slots, direct I/O, 8 threads), prefetch ON (cap 4), holding back 2,416 MB |
 | snapshots | automatic prompt snapshots: **disk** |
 | MTP / YaRN | off / off |
 | path | plain, all `finish=length`, `reused=0` |
