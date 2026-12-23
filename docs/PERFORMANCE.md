@@ -930,6 +930,54 @@ move. Cap 4 stays the default. Not tested: caps 8 and 24, and a fresh paired
 cap-4 re-run immediately alongside this one (these two runs are sequential, not
 interleaved).
 
+### Qwen4-35B-A3B Large prefill batch 2048 on `c72045a` (2026-12-23)
+
+`scripts/bench.py --contexts 200,8000,16000 --repeats 2 --label
+largebatch-2048-mtp`, started 14:12 local, result `20261223-141200-*.json`.
+One client, app foreground, all cases `finish=length`, `reused=0`, path `mtp`;
+no errors or GPU resets. Engine unchanged from the cap-16 run except **Large
+prefill batch (MoE, 2048)** was enabled: `batch 2048`, context 132,214, KV q4_0
+6,336 B/token, MTP on, read-ahead max 4, full bank OFF. Because the 2,048
+micro-batch raises the compute reserve from 3,800 to 5,600 MiB, the target
+device bank drops from 2,160 MB to **945 MB** (14 slots; draft cache still
+55 MB, kv slack **24 MB**).
+
+| prompt | prefill s / t/s | gen s / t/s | ms/token | rounds | hit % | depth | `verify` | `wall`/round |
+|---|---|---|---|---|---|---|---|---|
+| 210 | 5.48 / 38.3 | 17.35 / 7.38 | 135.5 | 69 | 78 | 0.84 | 229.64 | 251.5 |
+| 7,567 | 47.14 / 160.5 | 19.69 / 6.50 | 153.8 | 64 | 79 | 1.00 | 280.77 | 307.6 |
+| 15,960 | 104.34 / 153.0 | 15.73 / 8.14 | 122.9 | 53 | 83 | 1.40 | 265.57 | 296.7 |
+| 220 | 5.20 / 42.4 | 16.53 / 7.74 | 129.1 | 60 | 73 | 1.12 | 247.20 | 275.6 |
+| 8,006 | 55.05 / 145.4 | 16.73 / 7.65 | 130.7 | 70 | 77 | 0.81 | 216.65 | 239.1 |
+| 15,965 | 110.18 / 144.9 | 16.62 / 7.70 | 129.8 | 72 | 75 | 0.76 | 209.10 | 230.9 |
+
+Medians (n=2): 200 → prefill **40.3 t/s**, gen **7.6 t/s**; 8,000 → prefill
+**153.0 t/s**, gen **7.1 t/s**; 16,000 → prefill **148.9 t/s**, gen **7.9 t/s**.
+
+Compared with the batch-1024 full sweep on the same build/config earlier the
+same day (prefill 37.1 / 127.6 / 130.1 t/s; gen 8.48 / 9.31 / 9.26 t/s at
+210 / 7,567 / 15,960):
+
+- **Prefill is 9–20% faster**: 8k 127.6 → 153.0 t/s (+20%), 16k 130.1 → 148.9
+  t/s (+14%); 210 tokens +9%. Halving the 1,024-token chunk count reduces
+  repeated expert streaming.
+- **Generation is 10–24% slower**: 8k 9.31 → 7.1 t/s (−24%), 16k 9.26 → 7.9
+  t/s (−15%), 210 8.48 → 7.6 t/s (−10%). Cause is visible: target cache
+  **2,160 → 945 MB** (32 → 14 slots), hit rate drops to **61.8–62.5%** from
+  84.8–86.6% (`misses 66,547` over the 6 cases vs `19,578` over 4), and
+  `verify` rises to 209–266 ms/round vs 181–199 ms. Draft-kernel work also
+  rises (`draft` 3.4–6.2 ms, `draft-gpu` 7.7–13.8 ms).
+- Read-ahead counters (cap 4) show the same thing from the other side:
+  precision rises to 68.7–68.9% (used 1,517/2,203 and 2,003/2,915) on the
+  much smaller bank, but misses dominate.
+- Net for a 128-token reply: prefill + generation wall is 67–72 s at 8k vs
+  73 s baseline (+2–9% faster), and 120–127 s at 16k vs 136 s (+7–12% faster);
+  break-even against the slower generation is around ~700–1,000 generated
+  tokens at 16k. For long generations batch 1024 / 32-slot is better; for
+  cold long prompts with short replies 2,048 is better.
+- Not measured: MTP off with 2,048 (where the 32-slot bank still fits by the
+  plan tests), and interleaved repeats to separate the thermal swing.
+
 ### Qwen4-35B-A3B MTP ON at 262,144 context: re-run on `7619c36` (2026-12-23)
 
 Same configuration as run C above (which crashed), now on build `7619c36`:

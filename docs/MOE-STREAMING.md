@@ -179,8 +179,16 @@ experts, 8 active. Fork breakdown (HANDOFF):
    if 2,048 cannot back the desired context. It only applies when the device
    cache is on — with CPU slots `n_ubatch` stays 1. It is in the engine cache
    key (`|largePrefillBatch` only when on, so the default key is unchanged).
-   **Not yet measured on device**; fork release `b13146` is published and
-   pinned. Next: A/B the toggle at 7,567-token prompts on the same context.
+   **Measured on device 2026-12-23** (`c72045a`, MTP on, 132,214 ctx q4_0,
+   cap 4): 2,048 cuts prefill time ~14–20% (8k 127.6 → 153.0 t/s, 16k 130.1 →
+   148.9 t/s) but the extra 1,800 MiB compute reserve shrinks the target bank
+   from 2,160 MB (32 slots) to **945 MB** (14 slots), dropping cache hit rate
+   from 85–87% to 62% and generation from 9.3 to 7.1–7.9 t/s; net faster only
+   for short replies (~<700–1,000 generated tokens). MTP-off 2,048 (which keeps
+   the 32-slot bank) is unmeasured. See `docs/PERFORMANCE.md` → *Qwen4-35B-A3B
+   Large prefill batch 2048*. Next: a clean paired A/B including MTP-off 2,048,
+   and the `sched_reserve` measurements so the 4,400/3,600 MiB extrapolation can
+   be tightened.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested) when MTP is off:
 leftover KV after context and safety, divided by the per-slot cost (40 layers ×
