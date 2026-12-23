@@ -552,6 +552,46 @@ varies ±1 t/s between sizes with no context trend (thermal drift, as before).
 Result JSON: `.superpowers/bench/results/20261223-025224-*.json` (not
 committed).
 
+### Qwen4-35B-A3B full expert bank ON vs OFF on `d4e2788` (2026-12-23)
+
+Same build, model, context and sweep as the section above, run back to back
+(OFF at 10:52, ON at 11:12 after a reload; same day, same order, one rep each,
+one client, thermals not controlled). The only intended difference is the
+**full expert bank**.
+
+| | OFF (previous section) | **ON** |
+|---|---|---|
+| full expert bank | **OFF (disabled)** | **ON (enabled)** |
+| expert cache | 2,160 MB Metal bank, holding back 2,416 MB | **4,051 MB** Metal bank, holding back 4,307 MB |
+| kv slack | 1,937 MB | **46 MB** |
+| unchanged | context 132,214, batch 1,024, q4_0 (5,760 B/token), prefetch ON (cap 4), 32 pinned 2 MiB read slots, snapshots on disk, MTP off, YaRN off | same |
+| result JSON | `20261223-025224-*.json` | `20261223-031204-*.json` (`--label fullbank-on`) |
+
+| prompt | prefill t/s OFF → ON | gen t/s OFF → ON | `decode` ms OFF → ON | `wall` ms OFF → ON |
+|---|---|---|---|---|
+| 210 | 39.7 → 33.2 (−16%) | 8.2 → 7.9 (−4%) | 113.6 → 117.8 | 121.3 → 126.9 |
+| 7,567 | 134.4 → 124.1 (−8%) | 7.0 → **8.4** (+20%) | 132.9 → 109.1 | 141.9 → 118.9 |
+| 15,960 | 130.3 → 117.3 (−10%) | 8.0 → 8.1 (+1%) | 117.4 → 115.5 | 125.2 → 124.1 |
+| 31,960 | 129.5 → 126.0 (−3%) | 7.0 → **8.2** (+17%) | 135.0 → 114.3 | 143.8 → 122.7 |
+
+ON prefill seconds: 6.33 / 60.99 / 136.09 / 253.71; gen seconds: 16.24 / 15.22 /
+15.89 / 15.70. Every case `finish=length`, `reused=0`, no errors.
+
+- **Generation:** ON is flat at 8.1–8.4 t/s (`wall` 119–127 ms) at every
+  size, where OFF swings 7.0–8.2 and is slower at 8k and 32k. The mean is
+  +10% (8.2 vs 7.5 t/s); the 16k case shows no gain, and that OFF point
+  was its fastest.
+- **Prefill:** ON is slower at every size, by 3–10% at ≥7.5k and 16% at 210
+  tokens, in line with the earlier finding that a bigger bank trades prefill
+  for generation. The 16k point (117.3) is the lowest of any run of this
+  model today, so part of it is likely thermal noise.
+- **Cost:** the bank leaves only 46 MB kv slack (vs 1,937 MB), so memory
+  headroom is minimal; watch for GPU resets or allocation failure at long
+  context.
+- Single pair, not repeated: differences under ~5% are inside the thermal
+  noise recorded for this device (~30% swing). Repeat with `--repeats 3`
+  before quoting the prefill deltas.
+
 ### KV cache and prefix reuse
 
 Reuse works, including across the periodic context recreate:
