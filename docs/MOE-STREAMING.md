@@ -296,6 +296,23 @@ the target's full-bank ceiling.
    terminating the app mid-set does not continue the remaining shards by itself.
    A repo/quant picker is still not implemented.
 
+## Ideas checked against MobiInfer-Android (2026-12-23)
+
+MobiInfer v0.5.9 (NPU, ~9 GiB of experts resident, a trained drafter) reports
+64.9 tok/s; at low memory it reports 8–13 tok/s, close to our ~9. Of the seven
+ideas taken from it, three were implemented in the app and four were already
+covered or are not worth it yet:
+
+| Idea | Status | Evidence |
+|---|---|---|
+| Adaptive MTP draft depth | App: `MtpDepthController` (`docs/ENGINE.md` → *Depth*) | Not measured on device |
+| Read-ahead cap A/B | App: *Read-ahead cap* setting (Gaps #1) | Not measured on device |
+| Memory-pressure margin | App: level-tagged `MEMORY PRESSURE` log; margin is the existing 256 MB `safetyBytes` (`docs/MEMORY.md`) | Not yet seen on device |
+| Speculation-window expert reuse | Already in the fork | `moe_cache_lru::plan()` unions the experts of every ubatch token (the MTP verify batch) before choosing victims, and `stage_fills` merges consecutive expert/slot runs into one read |
+| Layer-wise mixed precision | Already in the model | UD-IQ2_XS is Unsloth's dynamic per-layer quant: the load log reports `file size 22.78 GiB (3.47 BPW)` against 2.31 nominal |
+| Global hot-expert residency | Already in the fork | The cache is ClassLRU with CRF frequency classes (128-token half-life; victim score age/2^class), so frequently routed experts survive across layers and tokens; a static pin would duplicate this with less adaptivity |
+| Contiguous flash layout | Not done | Each miss reads 3 tensors of ~0.32 MiB (~0.97 MiB) and the reader already runs 8 parallel reads; it needs a repacked 22 GB GGUF plus loader changes for an unmeasured gain. Next: record a routing trace (`LLAMA_MOE_CACHE_TRACE=path`) and replay it with `scripts/moe-cache-tune.py` in the fork to estimate the read count saved before building a repack |
+
 ## How to try it on a device
 
 1. Put all shard files from the repo in the same Models directory (one shard URL
