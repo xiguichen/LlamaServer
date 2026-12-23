@@ -592,6 +592,35 @@ ON prefill seconds: 6.33 / 60.99 / 136.09 / 253.71; gen seconds: 16.24 / 15.22 /
   noise recorded for this device (~30% swing). Repeat with `--repeats 3`
   before quoting the prefill deltas.
 
+### Qwen4-35B-A3B MTP ON, partial run on `d4e2788` (2026-12-23, **incomplete**)
+
+`scripts/bench.py --label mtp-on`, started 13:17 local. **Not comparable to the
+two sections above**: more than MTP changed. Only 2 of 4 cases finished; case 3
+(16k tokens) failed with `Remote end closed connection without response` and the
+server did not answer afterwards (app crashed or was suspended; cause unknown,
+log not retrievable). Per `Stability` rules this is not a full measurement.
+
+| | |
+|---|---|
+| context | **262,144** (requested 262,144) — earlier runs used 132,214 |
+| KV | q4_0, **6,336 B/token** (5,760 target + 576 draft nextn); kv slack 26 MB |
+| full expert bank | **OFF** (1,958 MB Metal bank + 55 MB draft cache, 32 draft slots/nextn layer, holding back 2,269 MB) |
+| MTP | **ON**: two-context speculative, max draft 2, output slots 3, draft batch 64 |
+| unchanged | batch 1,024, prefetch ON (cap 4), snapshots on disk, YaRN off |
+
+| prompt | prefill s | prefill t/s | gen t/s | path |
+|---|---|---|---|---|
+| 210 | 5.84 | 36.0 | **4.96** | mtp |
+| 7,567 | 62.22 | 121.6 | **5.12** | mtp |
+| 15,960 | — | — | — | request failed |
+| 31,960 | — | — | — | not run |
+
+Versus the MTP-off, full-bank-OFF run (gen 8.2 / 7.0 t/s at 210 / 7.6k;
+prefill 39.7 / 134.4 t/s), MTP generation is **~38–27% slower** and prefill
+~9% slower at 7.6k. Likely contributors, none isolated: the draft pass on a
+streamed-MoE model, the smaller 1,958 MB bank, and the doubled 262k context.
+Needs a paired rerun (MTP on/off at the same context and bank) before any claim.
+
 ### KV cache and prefix reuse
 
 Reuse works, including across the periodic context recreate:
