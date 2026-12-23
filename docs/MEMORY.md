@@ -233,6 +233,15 @@ uplift) or on the fallback having run. The heartbeat (`systemMemoryLog`) prints
 `footprint=` **and** `available=` in the same line, so `available + footprint` is
 the live ceiling check.
 
+Pressure is logged at its level: `MEMORY PRESSURE warning|critical:` (a
+`DispatchSource` memory-pressure source in `LlamaHTTPServer`) carries the same
+`systemMemoryLog` fields as the UIKit `MEMORY WARNING:` line, which has no
+level. A `critical` line right before a kill points at jetsam; no such line
+before a crash points elsewhere (Run C's MTP crash was a heap overrun, not
+jetsam). The margin itself is not a new constant: an expert-cache plan already
+reserves `safetyBytes` (256 MB) below the measured ceiling. Not yet seen on
+device.
+
 ## Every context counts, at its own size
 
 The MTP path creates a **second** context on the same model with the same

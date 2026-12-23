@@ -117,6 +117,10 @@ final class LlamaHTTPServer {
     /// keeps every server — and the `LlamaInference` engine it owns — alive for
     /// the lifetime of the process.
     private var observerTokens: [NSObjectProtocol] = []
+    /// Kernel memory-pressure source. Unlike the UIKit memory warning it
+    /// reports the level, so a log shows whether the process reached
+    /// `critical` (jetsam is next) before a kill.
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
     private let connectionCountLock = OSAllocatedUnfairLock()
     private var _activeConnections = 0
     private var activeConnections: Int {
@@ -138,6 +142,14 @@ final class LlamaHTTPServer {
                 guard let self else { return }
                 FileLogger.shared.warn("MEMORY WARNING: \(self.systemMemoryLog), active connections=\(self.activeConnections)")
             })
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self, weak pressure] in
+            guard let self, let event = pressure?.data else { return }
+            let level = event.contains(.critical) ? "critical" : "warning"
+            FileLogger.shared.warn("MEMORY PRESSURE \(level): \(self.systemMemoryLog), active connections=\(self.activeConnections)")
+        }
+        pressure.resume()
+        memoryPressureSource = pressure
         // iOS closes the listening socket while the app is suspended, so a server
         // that was "running" before backgrounding can come back with a dead
         // listener (the heartbeat Timer is also paused while suspended). Rebind
@@ -154,6 +166,8 @@ final class LlamaHTTPServer {
     deinit {
         observerTokens.forEach { NotificationCenter.default.removeObserver($0) }
         observerTokens.removeAll()
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
         // `stop()` is the normal teardown path; this is the safety net for an
         // instance dropped without it. Without this the repeating heartbeat
         // timer, the published Bonjour service, and the silent-audio session
