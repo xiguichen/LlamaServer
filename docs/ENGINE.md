@@ -313,18 +313,18 @@ draft-mtp `process()`. It is skipped when the draft shares the target's memory
   (`n_outputs == 0`) and crop non-output seed rows before the draft decode FFN,
   so 8 draft slots suffice for the one output row. MTP off keeps the original
   `ExpertStreamSpec.plan` policy unchanged.
-- **Hidden-state row width is `n_embd_out`, not `n_embd`.** The target's
-  nextn buffer and the draft batch's embd rows are `llama_model_n_embd_out`
-  floats wide (fork `llama_batch_compat::init` strides MTP state rows by
-  `n_embd_state = n_embd_out` for `LLAMA_CONTEXT_TYPE_MTP`). Dense Qwen models
-  have `n_embd_out == n_embd`, but qwen4exp sets it to `hc_mult × n_embd`
-  (hyper-connections). Using `n_embd` allocated each draft batch row too short,
-  so llama.cpp read past it: garbage draft inputs on every round, and on
-  2026-12-23 a `SIGBUS` in `vector::insert` from `mirrorPromptChunkIntoDraft`
-  at a 16k prompt (`LlamaServer-2026-12-23-131918.ips`). `nEmbd` now comes
-  from `llama_model_n_embd_out`. Unverified on device; next step is to re-run
-  the MTP-on bench (`PERFORMANCE.md`) and check that it no longer crashes
-  and that draft acceptance improves.
+- **Hidden-state row width is `n_embd_out`, not `n_embd`** (2026-12-23, build
+  `7619c36`). The target's nextn buffer and the draft batch's embd rows are
+  `llama_model_n_embd_out` floats wide (fork `llama_batch_compat::init` strides
+  MTP state rows by `n_embd_state = n_embd_out` for `LLAMA_CONTEXT_TYPE_MTP`).
+  `nEmbd` now comes from `llama_model_n_embd_out`, which is correct for any
+  hyper-connection model. **It did not fix the crash**: on this model the log
+  shows `n_embd_out 2048`, equal to the `n_embd 2048` logged before, so the
+  change is a no-op here. The 2026-12-23 `SIGBUS` (`vector::insert` in
+  `llama_batch_compat::init` from `mirrorPromptChunkIntoDraft` at a 16k prompt,
+  `LlamaServer-2026-12-23-131918.ips`) happened on a 262,144 context with a
+  1,958 MB bank and 26 MB kv slack; the same sweep at 132,214 context never
+  crashed. Cause is **unknown**; the 262k/low-slack config is the lead.
 
 ### Timings and the stats line
 

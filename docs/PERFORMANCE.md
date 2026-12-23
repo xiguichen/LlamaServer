@@ -620,12 +620,49 @@ prefill 39.7 / 134.4 t/s), MTP generation is **~38–27% slower** and prefill
 ~9% slower at 7.6k. Likely contributors, none isolated: the draft pass on a
 streamed-MoE model, the smaller 1,958 MB bank, and the doubled 262k context.
 Needs a paired rerun (MTP on/off at the same context and bank) before any claim.
-**Root cause of the crash** (`.ips` from 13:19): the MTP hidden-state rows were
-sized with `n_embd` instead of qwen4exp's `n_embd_out` (`hc_mult × n_embd`), so
-every draft decode read past its batch buffer. The draft inputs were garbage, so
-this run's slow MTP generation is not a valid MTP measurement either. Fixed by
-sizing them with `llama_model_n_embd_out`; see `ENGINE.md` → *The draft context
-must see the prompt*.
+**Crash cause is unknown.** An earlier note here blamed row sizing (`n_embd`
+vs `n_embd_out`); that was wrong for this model (both are 2048, see `ENGINE.md`
+→ *The draft context must see the prompt*). The crash was on a 262,144
+context with 26 MB kv slack; the 132,214 re-run below completed.
+
+### Qwen4-35B-A3B MTP ON vs OFF on 132k context (2026-12-23, build `7619c36`)
+
+`scripts/bench.py --label mtp-on-7619c36`, started 13:56 local, one rep, one
+client, app foreground. All four cases finished, `finish=length`, `reused=0`,
+no crash. Paired with the MTP-OFF / full-bank-OFF run on `d4e2788` (10:52, same
+day, ~3 h apart, thermals not controlled, single sample).
+
+| | MTP OFF (`d4e2788`) | **MTP ON** (`7619c36`) |
+|---|---|---|
+| MTP | **OFF** | **ON**: two-context, max draft 2, output slots 3, draft batch 64 |
+| full expert bank | **OFF** | **OFF** |
+| expert cache | 2,160 MB bank, holding back 2,416 MB | 2,160 MB bank + 55 MB draft cache (32 slots/nextn layer), holding back 2,472 MB |
+| kv slack | 1,937 MB | **608 MB** |
+| KV | q4_0, 5,760 B/token | q4_0, **6,336 B/token** (5,760 target + 576 draft) |
+| unchanged | context 132,214, batch 1,024, prefetch ON (cap 4), snapshots on disk, YaRN off | same |
+
+| prompt | prefill t/s OFF → ON | gen t/s OFF → ON | wall ms/step OFF → ON¹ |
+|---|---|---|---|
+| 210 | 39.7 → 38.8 (−2%) | 8.2 → **9.4** (+15%) | 121.3 → 256.9/round |
+| 7,567 | 134.4 → 127.1 (−5%) | 7.0 → **9.4** (+34%) | 141.9 → 226.8/round |
+| 15,960 | 130.3 → 122.8 (−6%) | 8.0 → **8.8** (+10%) | 125.2 → 237.6/round |
+| 31,960 | 129.5 → 122.4 (−5%) | 7.0 → **9.3** (+33%) | 143.8 → 232.5/round |
+
+¹ MTP `wall` is per speculative **round** (not per token), so it is not
+comparable to the plain per-step figure.
+
+MTP stats: draft-gpu 14.6–15.1 ms, verify-gpu 10.2–11.8 ms per round; rounds
+53–61 per 128 tokens; accepted depth **1.42 / 1.12 / 1.08 / 1.17** (draft hit
+rate 64–81% of rounds, from `hits`/`rounds`, no round without a draft).
+
+- **Generation:** ON is +10–34% (mean 9.2 vs 7.55 t/s), and flat at 8.8–9.4
+  t/s across 210–32k tokens. Accepted depth is only ~1.1–1.4 of a possible 2.
+- **Prefill:** ON is 2–6% slower: the draft context mirrors every prompt chunk.
+- **Cost:** kv slack drops from 1,937 to 608 MB (draft KV + draft expert cache).
+- Single pair, ~3 h apart; differences of ~5% (prefill) are inside thermal
+  noise. The OFF gen range (7.0–8.2) alone swings ±8%, so the +10% at 16k is
+  within noise and the +33–34% at 7.6k/32k is the clearer gain.
+
 
 ### KV cache and prefix reuse
 
