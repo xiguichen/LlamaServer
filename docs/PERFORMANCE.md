@@ -858,6 +858,39 @@ The differences are about 3% in either direction, which is within thermal noise.
 - Read-ahead loaded 6% as many experts as the cache missed, so at most it saved about 3.7% of misses. That is why it does not move generation speed.
 - Precision is above the 60% threshold for growing the cap, but the cap is pinned at the app's ceiling of 4. Next: run the same two cases with **Read-ahead max = 16**.
 
+### Qwen4-35B-A3B MTP ON full sweep on `c72045a` (2026-12-23)
+
+`scripts/bench.py --label sweep-c72045a`, started 12:36 local, one rep,
+128 tokens, result `20261223-123612-*.json`. Same config as the quick run above
+(build `c72045a`, fork `b13148`, MTP on, full bank off, 2,160 MB + 55 MB draft
+bank, kv slack 608 MB, context 132,214, q4_0 6,336 B/token, batch 1,024,
+prefetch cap 4, snapshots on disk, YaRN off). One client, app foreground, all
+four cases `finish=length`, `reused=0`, path `mtp`, no decode failures or GPU
+resets. The load block's `MTP enabled` line was not in the log tail, so engine
+classification was `unknown`; every case's `MTP stats:` line confirms `mtp`.
+
+| prompt | prefill s / t/s | gen s / t/s | ms/token | rounds | hit % | accepted | depth | tok/round | `draft` | `verify` | `draft-gpu` | `verify-gpu` | `wall`/round |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 210 | 5.66 / 37.1 | 15.09 / 8.48 | 117.9 | 70 | 77 (54) | 57 | 0.81 | 1.83 | 12.25 | 183.54 | 8.36 | 11.02 | 215.60 |
+| 7,567 | 59.30 / 127.6 | 13.74 / 9.31 | 107.3 | 65 | 81 (53) | 64 | 0.98 | 1.97 | 9.37 | 181.16 | 9.72 | 10.77 | 211.41 |
+| 15,960 | 122.65 / 130.1 | 13.82 / 9.26 | 108.0 | 58 | 77 (45) | 69 | 1.19 | 2.21 | 13.09 | 199.09 | 14.60 | 10.90 | 238.31 |
+| 31,960 | 259.35 / 123.2 | 13.46 / 9.51 | 105.2 | 60 | 70 (42) | 68 | 1.13 | 2.13 | 12.37 | 187.12 | 14.18 | 10.09 | 224.40 |
+
+`draft`, `verify`, `draft-gpu`, `verify-gpu` and `wall` are ms per speculative
+round; `emit` 0.02–0.03 and `host` 0.02–0.04 in every case; `sample` 0.35–0.59.
+
+- **Generation is flat at 8.5–9.5 t/s** across 210–31,960 prompt tokens
+  (ms/token 105–118), reproducing run D (8.83–9.41) and run E (8.66–8.97).
+  Depth is lower than the quick run's 1.05–1.27 (0.81–1.19 here, 1.83
+  tokens/round at 210), so the 210-token case is ~5% below D.
+- **Prefill is 37.1 / 127.6 / 130.1 / 123.2 t/s** at 210 / 7.6k / 16k / 32k,
+  within noise of D (38.8 / 127.1 / 122.8 / 122.4) and E
+  (39.0 / 123.9 / 115.9 / 112.9); the 16k point is the best recorded for this
+  model so far.
+- Single sample, one rep, thermals uncontrolled (~30% swing recorded); not a
+  paired A/B. Read-ahead max 16 was not tested (requires an app-side setting
+  change).
+
 ### Qwen4-35B-A3B MTP ON at 262,144 context: re-run on `7619c36` (2026-12-23)
 
 Same configuration as run C above (which crashed), now on build `7619c36`:
