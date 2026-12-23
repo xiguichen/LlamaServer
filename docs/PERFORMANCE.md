@@ -813,6 +813,51 @@ versus baseline A:
   are confounded in D vs A, though only the MTP engine path differs between
   the builds).
 
+### Qwen4-35B-A3B MTP ON on 132k context (adaptive read-ahead, quick run on `c72045a`)
+
+Date: 2026-12-23, started at 16:45 local. The run used `scripts/bench.py --contexts 200,8000 --repeats 2 --label quick-b13148-c72045a` and wrote result JSON `20261223-084507`. It was cut short at the user's request: no 16k or 32k cases. There was one client, and the app stayed in the foreground. Every case finished with `finish=length` and `reused=0`.
+
+| setting | value (same as run D unless noted) |
+|---|---|
+| build | `llamaserver-c72045a`, fork **`b13148`** (adaptive per-layer read-ahead and adaptive MTP depth are new) |
+| MTP | **ON**: two-context, max draft 2, `MtpDepthController` ended on depth 2 |
+| full expert bank | **OFF** |
+| expert cache | 2,160 MB bank + 55 MB draft cache |
+| kv slack | 608 MB |
+| other settings | context 132,214, batch 1,024, q4_0 KV at 6,336 B/token, prefetch ON with **max 4**, YaRN off, snapshots on disk |
+
+| prompt | prefill s / t/s | gen s / t/s | rounds | hit % | accepted | depth | tok/round | `draft` | `verify` | `draft-gpu` | `verify-gpu` | `wall` |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 210 | 5.62 / 37.4 | 14.33 / 8.93 | 62 | 67 | 67 | 1.08 | 2.06 | 15.96 | 190.16 | 14.02 | 10.57 | 231.20 |
+| 7,567 | 59.96 / 126.2 | 13.39 / 9.56 | 60 | 75 | 69 | 1.15 | 2.13 | 11.93 | 186.26 | 14.40 | 10.07 | 223.18 |
+| 220 | 5.05 / 43.6 | 13.75 / 9.31 | 62 | 67 | 65 | 1.05 | 2.06 | 9.99 | 186.77 | 14.17 | 10.38 | 221.79 |
+| 7,991 | 64.16 / 124.5 | 12.95 / 9.88 | 56 | 80 | 71 | 1.27 | 2.29 | 11.33 | 194.01 | 14.63 | 10.86 | 231.25 |
+
+The `draft`, `verify`, `draft-gpu`, `verify-gpu` and `wall` columns are milliseconds per speculative round.
+
+**Medians compared with run D (`7619c36`, one rep):**
+
+| prompt | prefill t/s | gen t/s |
+|---|---|---|
+| ~200 | 38.8 → 40.5 | 9.40 → 9.1 |
+| ~8,000 | 127.1 → 125.4 | 9.41 → 9.7 |
+
+The differences are about 3% in either direction, which is within thermal noise. So neither adaptive read-ahead nor adaptive depth produced a measurable change at max 4.
+
+**Read-ahead, from the fork's `ubatch <= 8` lines (cumulative over the run):**
+
+| measure | value |
+|---|---|
+| hits / misses | 114,231 / 19,578 |
+| hit rate | 85.37% |
+| uploaded | 19,363 MiB |
+| read ahead | 1,188 |
+| read ahead used | **733 (61.7%)** |
+| adaptive cap | min 1, mean 3.4, max 4, over 38 layers |
+
+- Read-ahead loaded 6% as many experts as the cache missed, so at most it saved about 3.7% of misses. That is why it does not move generation speed.
+- Precision is above the 60% threshold for growing the cap, but the cap is pinned at the app's ceiling of 4. Next: run the same two cases with **Read-ahead max = 16**.
+
 ### Qwen4-35B-A3B MTP ON at 262,144 context: re-run on `7619c36` (2026-12-23)
 
 Same configuration as run C above (which crashed), now on build `7619c36`:
