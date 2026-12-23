@@ -172,8 +172,11 @@ experts, 8 active. Fork breakdown (HANDOFF):
 
 9. **Large prefill batch (opt-in, unmeasured).** *Large prefill batch (MoE,
    2048, device cache only)* adds a 2,048-token tier to `KVCacheSpec.contextPlan`
-   (`[2048, 1024, 512]`) with a conservative 4,400 MiB target-compute reserve
-   (3,600 MiB on the MTP system cap). The extra compute is taken from the
+   (`[2048, 1024, 512]`) with a **measured** 2,600 MiB target-compute reserve
+   (2,400 MiB on the MTP system cap) from the 2026-12-23 `c72045a` log:
+   target 2048 = 2,144.85 MTL0 + 211.66 CPU = 2,356.51 MiB at 132,214 ctx
+   (batch 1024 = 1,073.69 + 106.78 = 1,180.47 MiB; draft 64 = 94.01 + 8.44 =
+   102.45 MiB). The extra compute is taken from the
    leftover bank budget (a static elastic split: the context is still granted
    first and never shrinks to buy cache), and the plan falls back to 1,024/512
    if 2,048 cannot back the desired context. It only applies when the device
@@ -184,11 +187,13 @@ experts, 8 active. Fork breakdown (HANDOFF):
    148.9 t/s) but the extra 1,800 MiB compute reserve shrinks the target bank
    from 2,160 MB (32 slots) to **945 MB** (14 slots), dropping cache hit rate
    from 85–87% to 62% and generation from 9.3 to 7.1–7.9 t/s; net faster only
-   for short replies (~<700–1,000 generated tokens). MTP-off 2,048 (which keeps
-   the 32-slot bank) is unmeasured. See `docs/PERFORMANCE.md` → *Qwen4-35B-A3B
-   Large prefill batch 2048*. Next: a clean paired A/B including MTP-off 2,048,
-   and the `sched_reserve` measurements so the 4,400/3,600 MiB extrapolation can
-   be tightened.
+   for short replies (~<700–1,000 generated tokens). That run used the old
+   5,600 MiB compute reserve; the measured `sched_reserve` buffers are only
+   2,356.51 + 102.45 MiB, so the tightened reserve keeps **batch 2048 + the
+   32-slot bank** (2,160 MB bank, 55 MB draft cache, 608 MB KV slack) with
+   MTP on. The on-device re-run on the new build is pending install; MTP-off
+   2,048 is still unmeasured. See `docs/PERFORMANCE.md` → *Qwen4-35B-A3B Large
+   prefill batch 2048*.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested) when MTP is off:
 leftover KV after context and safety, divided by the per-slot cost (40 layers ×
@@ -364,8 +369,8 @@ covered or are not worth it yet:
    (MoE)* is the A/B: run the same prompt with it on and off at the same
    context — the fork logs its cache stats (hit rate, `read ahead = N`) about
    every 100 decode tokens and again at unload. *Large prefill batch* is the
-   2,048-token prefill A/B (device cache on); the log shows `batch 2048` and a
-   smaller device bank because the compute reserve grew.
+   2,048-token prefill A/B (device cache on); with the measured reserve the log
+   shows `batch 2048` and the same 32-slot device bank as batch 1024.
 4. The log should show, in order: `sharded model: 3 shard files`, `model probe:
    … across all shards`, `MoE experts pinned to the CPU`, the expert cache line,
    `creating context (… ubatch … …)`, `context ready`.

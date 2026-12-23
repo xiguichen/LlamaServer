@@ -191,10 +191,20 @@ compute, not the KV cache itself.
 |---|---|---|
 | 512 | 1,800 MiB | 3,000 MiB |
 | 1024 | 2,600 MiB | 3,800 MiB |
+| 2048 (opt-in) | 2,600 MiB | 3,800 MiB |
+
+The 2,048 target reserve replaces the old 4,400/3,600 MiB extrapolation with a
+measurement from the 2026-12-23 device log (build `c72045a`, Qwen4-35B-A3B
+IQ2_XS, 132,214 ctx q4_0): 2,144.85 MTL0 + 211.66 CPU = **2,356.51 MiB**
+(2,600 MiB reserve; system tier 2,400 MiB). The draft context on that model
+measured 94.01 + 8.44 = 102.45 MiB, still well inside the shared 1,200/1,120
+MiB draft reserve. This is the tier that restores the 32-slot bank beside a
+2,048 prefill batch with MTP on.
 
 `kvBudget = budget - computeReserve`; `maxContextByMemory` divides that by the
 charged KV bytes/token. The plan tries 1024 first and falls back to 512 before
-clamping. On the 8,053,063,680 B budget:
+clamping (the opt-in large prefill tier tries 2048, then 1024, then 512). On the
+8,053,063,680 B budget:
 
 - q4_0 + MTP: 262,144 at batch 1024 (measured HTTP 200).
 - q8_0 + MTP: 250,368 at batch 512 (below the 252,416 OOM; not yet re-measured).

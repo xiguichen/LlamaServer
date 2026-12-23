@@ -942,6 +942,26 @@ micro-batch raises the compute reserve from 3,800 to 5,600 MiB, the target
 device bank drops from 2,160 MB to **945 MB** (14 slots; draft cache still
 55 MB, kv slack **24 MB**).
 
+**Measured scheduler buffers on this load** (llama.cpp `sched_reserve` debug
+lines, build `c72045a`):
+
+| context | MTL0 + CPU | total |
+|---|---|---|
+| target batch 2048, 132,214 ctx | 2,144.85 + 211.66 MiB | **2,356.51 MiB** |
+| target batch 1024, same ctx | 1,073.69 + 106.78 MiB | 1,180.47 MiB |
+| draft batch 64, same ctx | 94.01 + 8.44 MiB | 102.45 MiB |
+
+The old 4,400 MiB 2,048 reserve (3,600 MiB system) was a linear extrapolation
+and over-reserved the target by ~2.0 GiB. The constants are now
+`targetCompute2048Bytes = 2,600 MiB` and `systemTargetCompute2048Bytes =
+2,400 MiB` (draft reserve unchanged at 1,200/1,120 MiB; it still covers the
+measured 102.45 MiB draft workspace). With those values the 132,214-context
+MTP-on plan keeps `batch 2048`, the **32-slot 2,160 MB target bank** + 55 MB
+draft cache, and **608 MB** KV slack — the same memory layout as batch 1024.
+The different batch is therefore expected to give the 153/149 t/s prefill
+without the 14-slot generation penalty; the device re-run on the new build is
+pending install.
+
 | prompt | prefill s / t/s | gen s / t/s | ms/token | rounds | hit % | depth | `verify` | `wall`/round |
 |---|---|---|---|---|---|---|---|---|
 | 210 | 5.48 / 38.3 | 17.35 / 7.38 | 135.5 | 69 | 78 | 0.84 | 229.64 | 251.5 |
@@ -976,7 +996,10 @@ same day (prefill 37.1 / 127.6 / 130.1 t/s; gen 8.48 / 9.31 / 9.26 t/s at
   tokens at 16k. For long generations batch 1024 / 32-slot is better; for
   cold long prompts with short replies 2,048 is better.
 - Not measured: MTP off with 2,048 (where the 32-slot bank still fits by the
-  plan tests), and interleaved repeats to separate the thermal swing.
+  plan tests), and interleaved repeats to separate the thermal swing. The
+  tightened 2,048 reserve (32-slot bank + MTP on) is also not re-measured on
+  device yet; the 2,048 prefill numbers above are from `c72045a`, where the bank
+  was 14 slots.
 
 ### Qwen4-35B-A3B MTP ON at 262,144 context: re-run on `7619c36` (2026-12-23)
 

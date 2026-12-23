@@ -209,9 +209,10 @@ final class KVCacheSpecTests: XCTestCase {
         XCTAssertEqual(KVCacheSpec.computeReserveBytes(batchSize: 1024, useMtp: true),
                        3_800 * 1024 * 1024, "target 1024 + draft")
         XCTAssertEqual(KVCacheSpec.computeReserveBytes(batchSize: 2048, useMtp: false),
-                       4_400 * 1024 * 1024, "opt-in large prefill batch reserve")
+                       2_600 * 1024 * 1024,
+                       "2048 target measured 2,356.51 MiB on Qwen4 MoE")
         XCTAssertEqual(KVCacheSpec.computeReserveBytes(batchSize: 2048, useMtp: true),
-                       5_600 * 1024 * 1024, "target 2048 + draft")
+                       3_800 * 1024 * 1024, "target 2048 + draft")
     }
 
     func testSystemComputeUsesTheMeasuredMTPBuffers() {
@@ -230,9 +231,9 @@ final class KVCacheSpecTests: XCTestCase {
         XCTAssertEqual(KVCacheSpec.systemComputeBytes(batchSize: 512, useMtp: false),
                        1_800 * MiB)
         XCTAssertEqual(KVCacheSpec.systemComputeBytes(batchSize: 2048, useMtp: true),
-                       4_720 * MiB)
+                       3_520 * MiB)
         XCTAssertEqual(KVCacheSpec.systemComputeBytes(batchSize: 2048, useMtp: false),
-                       4_400 * MiB)
+                       2_600 * MiB)
     }
 
     func testSystemWiredBudgetSitsBetweenTheMeasuredWorkingAndCrashTotals() {
@@ -366,8 +367,9 @@ final class KVCacheSpecTests: XCTestCase {
     func testContextPlanPicks2048OnlyWhenOptedIn() {
         // Qwen4-35B-A3B IQ2_XS q4_0 KV on the 12.26 GB device: 5,760 B/token,
         // 132,144 tokens at batch 1024 with the 4,051 MB full bank. Opting
-        // into the large prefill batch keeps the same desired context while
-        // paying the larger compute reserve out of the bank budget instead.
+        // into the large prefill batch uses the measured 2048 reserve (equal
+        // to the 1024 reserve) and keeps the desired context next to the
+        // 32-slot bank.
         let plan = KVCacheSpec.contextPlan(
             budgetBytes: 8_053_063_680, modelBytes: 0,
             chargedBytesPerToken: 5_760,
@@ -375,7 +377,7 @@ final class KVCacheSpecTests: XCTestCase {
             extraReserveBytes: 0, largePrefillBatch: true)
         XCTAssertEqual(plan.batchSize, 2048)
         XCTAssertEqual(plan.contextSize, 132_144)
-        XCTAssertEqual(plan.computeReserveBytes, 4_400 * MiB)
+        XCTAssertEqual(plan.computeReserveBytes, 2_600 * MiB)
         let bank = KVCacheSpec.contextPlan(
             budgetBytes: 8_053_063_680, modelBytes: 0,
             chargedBytesPerToken: 5_760,
@@ -395,18 +397,19 @@ final class KVCacheSpecTests: XCTestCase {
         XCTAssertEqual(defaultPlan.contextSize, 132_144)
     }
 
-    func testContextPlanFallsBackFrom2048To1024BeforeClamping() {
-        // If 2048 cannot back the desired window but 1024 can, the plan
-        // falls back to 1024 rather than clamping the context.
+    func testContextPlanFallsBackFrom2048To512BeforeClamping() {
+        // 2048 and 1024 now share the same 2,600 MiB target reserve (2048 is
+        // measured, not extrapolated), so a 950k window neither can back falls
+        // all the way to 512 (cap 1,070,421) rather than clamping the context.
         let plan = KVCacheSpec.contextPlan(
             budgetBytes: 8_053_063_680, modelBytes: 0,
             chargedBytesPerToken: 5_760,
-            desiredContext: 600_000, useMtp: false,
+            desiredContext: 950_000, useMtp: false,
             wiredBudgetBytes: unlimitedWiredBudget,
             largePrefillBatch: true)
-        XCTAssertEqual(plan.batchSize, 1024)
-        XCTAssertEqual(plan.contextSize, 600_000)
-        XCTAssertEqual(plan.computeReserveBytes, 2_600 * MiB)
+        XCTAssertEqual(plan.batchSize, 512)
+        XCTAssertEqual(plan.contextSize, 950_000)
+        XCTAssertEqual(plan.computeReserveBytes, 1_800 * MiB)
     }
 
     func testContextPlanClampsWhenNeitherBatchCanBackTheWindow() {

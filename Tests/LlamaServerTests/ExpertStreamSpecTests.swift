@@ -417,6 +417,43 @@ final class ExpertStreamSpecTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(final.bindingKvBudgetBytes, contextBytes)
     }
 
+    func testQwen4Batch2048MTPKeepsTheFull32SlotBank() {
+        // Measured on device 2026-12-23 (build c72045a, Qwen4-35B-A3B
+        // IQ2_XS, 132,214 ctx q4_0, MTP on): the 2,048 target workspace is
+        // 2,356.51 MiB, not the old 4,400 MiB extrapolation. With the
+        // tightened reserve the opt-in 2,048 prefill batch keeps the same
+        // 32-slot target bank and 32-slot draft cache as batch 1024.
+        let budget = 8_053_063_680
+        let bpt = 6_336 // 5,760 target + 576 draft x1 nextn
+        let desired = 132_214
+        let first = KVCacheSpec.contextPlan(
+            budgetBytes: budget, modelBytes: 0,
+            chargedBytesPerToken: bpt,
+            desiredContext: desired, useMtp: true,
+            largePrefillBatch: true)
+        XCTAssertEqual(first.batchSize, 2048)
+        XCTAssertEqual(first.contextSize, desired)
+        XCTAssertEqual(first.computeReserveBytes, 3_800 * MiB)
+
+        let contextBytes = first.contextSize * bpt
+        let mtp = ExpertStreamSpec.planMTP(
+            kvBudgetBytes: first.bindingKvBudgetBytes,
+            contextBytes: contextBytes,
+            maxDraft: 2, deviceCache: true)
+        XCTAssertEqual(mtp.target.slots, 32)
+        XCTAssertEqual(mtp.draftSlots, 32)
+
+        let final = KVCacheSpec.contextPlan(
+            budgetBytes: budget, modelBytes: 0,
+            chargedBytesPerToken: bpt,
+            desiredContext: desired, useMtp: true,
+            extraReserveBytes: mtp.reserveBytes,
+            largePrefillBatch: true)
+        XCTAssertEqual(final.batchSize, 2048)
+        XCTAssertEqual(final.contextSize, desired)
+        XCTAssertGreaterThanOrEqual(final.bindingKvBudgetBytes, contextBytes)
+    }
+
     func testMTPPlanKeepsTheFullWindowAndFundsTheDeviceTargetCache() {
         // The measured-working q4_0 + MTP 262,144 configuration has ~1.08 GB
         // leftover after context + safety. The old 24-per-layer floor rejected

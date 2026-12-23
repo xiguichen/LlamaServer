@@ -747,10 +747,6 @@ final class LlamaInference: @unchecked Sendable {
         // and falls back to 512 — which leaves ~0.8 GiB more for KV — before it
         // clamps. This is what keeps the measured q8_0+MTP 252,416 OOM below
         // the line while leaving the working q4_0+MTP 262,144 alone.
-        // A 2,048-token prefill micro-batch only helps the device cache path:
-        // with CPU slots the micro-batch stays 1, so the larger compute reserve
-        // would be held back for no gain.
-        let useLargeBatch = largePrefillBatch && deviceExpertCache
         let modelBytes = Int(llama_model_size(loadedModel))
         // A model larger than physical RAM cannot be held resident, but a MoE
         // model can still run: its routed experts stay mapped and are read on
@@ -760,6 +756,13 @@ final class LlamaInference: @unchecked Sendable {
         // large has no on-demand path, so unload it and refuse cleanly.
         let expertCount = Int(Self.ggufMetaValue(loadedModel, suffix: ".expert_count") ?? "") ?? 0
         let streamExperts = modelBytes > totalRAM && expertCount > 1
+        let arch = Self.ggufMeta(loadedModel, key: "general.architecture")
+        // A 2,048-token prefill micro-batch only applies to the qwen4exp device
+        // cache (the model whose scheduler buffers the 2,048 reserve measures):
+        // with CPU slots the micro-batch stays 1, so the larger reserve would
+        // be held back for no gain.
+        let useLargeBatch = largePrefillBatch && deviceExpertCache
+            && streamExperts && arch == "qwen4exp"
         if modelBytes > totalRAM && !streamExperts {
             llama_model_free(loadedModel)
             let f = ByteCountFormatter.string(fromByteCount: Int64(modelBytes), countStyle: .file)
@@ -807,7 +810,7 @@ final class LlamaInference: @unchecked Sendable {
         // back from the plan: the context never shrinks to buy cache. Only the
         // architecture with a measured slice size gets a cache; without one the
         // model still runs, just with every active expert read from the mapping.
-        if streamExperts, Self.ggufMeta(loadedModel, key: "general.architecture") == "qwen4exp" {
+        if streamExperts, arch == "qwen4exp" {
             let maxSlots = ExpertStreamSpec.slotCap(
                 deviceCache: deviceExpertCache,
                 fullExpertBank: fullExpertBank,

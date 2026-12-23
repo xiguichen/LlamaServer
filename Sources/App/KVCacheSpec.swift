@@ -150,11 +150,15 @@ enum KVCacheSpec {
     /// pre-check bounds only a resident load.
     static let targetCompute512Bytes = 1_800 * 1024 * 1024
     static let targetCompute1024Bytes = 2_600 * 1024 * 1024
-    /// Opt-in large prefill micro-batch. Conservative linear extrapolation
-    /// of the measured 512/1,024 reserve (+800 MiB per 512 tokens): the
-    /// 132k device run will measure the actual scheduler buffers and this
-    /// can be tightened. At 132,214 tokens q4_0 the 32-slot bank still fits.
-    static let targetCompute2048Bytes = 4_400 * 1024 * 1024
+    /// Opt-in large prefill micro-batch. Measured on device 2026-12-23
+    /// (build `c72045a`, Qwen4-35B-A3B IQ2_XS, 132,214 ctx q4_0, the only
+    /// consumer of this tier): target 2048 = 2,144.85 MTL0 + 211.66 CPU =
+    /// 2,356.51 MiB; batch 1024 on the same config = 1,073.69 + 106.78 =
+    /// 1,180.47 MiB. 2,600 MiB rounds the target up with margin for the
+    /// attention-mask growth at a longer context; draft 64 measured 94.01 +
+    /// 8.44 = 102.45 MiB (kept under the shared draft reserve). This restores
+    /// the full 32-slot bank next to a 2,048 prefill batch with MTP on.
+    static let targetCompute2048Bytes = 2_600 * 1024 * 1024
     static let draftComputeBytes = 1_200 * 1024 * 1024
 
     /// Compute that must be held back from the **per-process** KV budget for
@@ -202,9 +206,11 @@ enum KVCacheSpec {
     /// and keeps the per-process reserve, which is already conservative.
     static let systemTargetCompute512Bytes = 1_600 * 1024 * 1024
     static let systemTargetCompute1024Bytes = 2_250 * 1024 * 1024
-    /// Opt-in 2,048-token prefill micro-batch, conservative linear
-    /// extrapolation of the measured 512/1,024 target buffers.
-    static let systemTargetCompute2048Bytes = 3_600 * 1024 * 1024
+    /// Opt-in 2,048-token prefill micro-batch, rounded up from the measured
+    /// 2026-12-23 Qwen4 target buffers (2,356.51 MiB at 132,214 ctx, build
+    /// `c72045a`). The draft reserve still dwarfs the measured 102.45 MiB
+    /// draft workspace, so the total wired charge remains conservative.
+    static let systemTargetCompute2048Bytes = 2_400 * 1024 * 1024
     static let systemDraftComputeBytes = 1_120 * 1024 * 1024
 
     /// Compute that counts against the system wired budget for `batchSize`.
