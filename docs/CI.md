@@ -4,15 +4,12 @@ Read this when debugging CI, setting up runs, or understanding test & build jobs
 
 ## CI runner & env
 
-Primary runner is `xcode-27` (macOS 27 → iOS 27 SDK). GitHub-hosted
-`xcode-27` capacity is intermittent (15-minute acquisition timeouts), so the
-workflow also has a `macos-latest` fallback runner label:
-
-- `build` runs on `xcode-27`. On manual `workflow_dispatch` you can pick
-  `runner: macos-latest` to skip the `xcode-27` queue entirely.
-- `build-fallback` runs on `macos-latest` if `build` fails or is cancelled
-  (including a runner-acquisition timeout). It reuses the same steps through
-  `.github/actions/build-ios/action.yml`.
+The runner is `macos-latest` (currently macOS 26 / Xcode 26.6). The `xcode-27`
+label (macOS 27 → iOS 27 SDK) never acquired a runner (15-minute acquisition
+timeouts on every push, 2026-12-23), so it and its `build-fallback` job are
+commented out in `.github/workflows/build.yml`; restore them there when
+capacity returns. The `build` job runs the shared steps in
+`.github/actions/build-ios/action.yml`.
 
 Xcode selection in the shared action checks for an installed Xcode 27
 (`/Applications/Xcode_27*.app`). If found it selects the latest stable 27.x
@@ -25,13 +22,12 @@ on `macos-latest` without an Apple ID download (`xcodes`/`sinoru/actions-setup-x
 ## Build & test
 
 - CI triggers on `push` to `main` or `master`, on `pull_request`, and manual `workflow_dispatch`.
-- Manual runs: `workflow_dispatch` inputs `runner` (default `xcode-27`; choose `macos-latest` to bypass the queue) and `llama_tag` (default `b13146`; `latest` or any fork release tag also works).
+- Manual runs: `workflow_dispatch` inputs `runner` (only `macos-latest` while `xcode-27` is commented out) and `llama_tag` (default `b13146`; `latest` or any fork release tag also works).
 
 ### Build job (tests + build)
 
 One runner runs both the tests and the build instead of requesting two macOS
-runners per push; the fallback job repeats the same sequence if the primary
-runner is unavailable.
+runners per push.
 
 1. Checkout repo.
 2. Select Xcode 27 when installed, otherwise latest-stable Xcode (with warning).

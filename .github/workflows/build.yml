@@ -7,13 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Runner label for the first attempt (use macos-latest if xcode-27 is queued)"
+        description: "Runner label"
         type: choice
         options:
-          - xcode-27
           - macos-latest
+          # xcode-27 never acquires a runner (15-minute acquisition timeouts);
+          # restore it here and in `runs-on` when capacity returns.
+          # - xcode-27
         required: false
-        default: xcode-27
+        default: macos-latest
       llama_tag:
         description: "Fork release tag with an xcframework.zip asset, or latest (default b13146: MTP-aware MoE caches + GPU-fault fixes)"
         required: false
@@ -23,13 +25,13 @@ permissions:
   contents: read
 
 jobs:
-  # One primary macOS job plus a fallback on macos-latest: GitHub-hosted
-  # xcode-27 capacity is intermittent (15-minute acquisition timeouts), so a
-  # single runner runs both the tests and the build, and the fallback retries
-  # on macos-latest if the primary never gets/completes a runner.
+  # Runs on macos-latest. The xcode-27 label never acquired a runner, so it and
+  # its macos-latest fallback job are commented out below. The build action
+  # selects Xcode 27 when the image has it, otherwise the latest stable Xcode.
   build:
-    name: Build unsigned IPA (xcode-27)
-    runs-on: ${{ github.event.inputs.runner || 'xcode-27' }}
+    name: Build unsigned IPA (macos-latest)
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
+    # runs-on: ${{ github.event.inputs.runner || 'xcode-27' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,18 +41,18 @@ jobs:
         with:
           llama_tag: ${{ github.event.inputs.llama_tag || 'b13146' }}
 
-  build-fallback:
-    name: Build unsigned IPA (macos-latest fallback)
-    needs: build
-    if: >-
-      (needs.build.result == 'failure' || needs.build.result == 'cancelled') &&
-      (github.event.inputs.runner || 'xcode-27') != 'macos-latest'
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Build and test (fallback)
-        uses: ./.github/actions/build-ios
-        with:
-          llama_tag: ${{ github.event.inputs.llama_tag || 'b13146' }}
+  # build-fallback:
+  #   name: Build unsigned IPA (macos-latest fallback)
+  #   needs: build
+  #   if: >-
+  #     (needs.build.result == 'failure' || needs.build.result == 'cancelled') &&
+  #     (github.event.inputs.runner || 'xcode-27') != 'macos-latest'
+  #   runs-on: macos-latest
+  #   steps:
+  #     - name: Checkout
+  #       uses: actions/checkout@v4
+  #
+  #     - name: Build and test (fallback)
+  #       uses: ./.github/actions/build-ios
+  #       with:
+  #         llama_tag: ${{ github.event.inputs.llama_tag || 'b13146' }}
