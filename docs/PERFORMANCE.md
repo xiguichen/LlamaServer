@@ -620,6 +620,12 @@ prefill 39.7 / 134.4 t/s), MTP generation is **~38–27% slower** and prefill
 ~9% slower at 7.6k. Likely contributors, none isolated: the draft pass on a
 streamed-MoE model, the smaller 1,958 MB bank, and the doubled 262k context.
 Needs a paired rerun (MTP on/off at the same context and bank) before any claim.
+**Root cause of the crash** (`.ips` from 13:19): the MTP hidden-state rows were
+sized with `n_embd` instead of qwen4exp's `n_embd_out` (`hc_mult × n_embd`), so
+every draft decode read past its batch buffer. The draft inputs were garbage, so
+this run's slow MTP generation is not a valid MTP measurement either. Fixed by
+sizing them with `llama_model_n_embd_out`; see `ENGINE.md` → *The draft context
+must see the prompt*.
 
 ### KV cache and prefix reuse
 

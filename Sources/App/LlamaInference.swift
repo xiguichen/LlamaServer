@@ -86,8 +86,10 @@ final class LlamaInference: @unchecked Sendable {
     /// (stableLen) is always one of these ends.
     private var draftPromptBoundaryH: [Int: [Float]] = [:]
 
-    /// The model's embedding width (n_embd). The MTP draft context is seeded with
-    /// a hidden state row of this width (the target's post-norm next-token state).
+    /// Width of one MTP hidden-state row: `llama_model_n_embd_out`, the stride
+    /// of the target's nextn buffer and of the draft batch's embd rows. Equals
+    /// n_embd on dense models but is hc_mult × n_embd on hyper-connection
+    /// models (qwen4exp); using n_embd there overran the draft batch (SIGBUS).
     private var nEmbd = 0
 
     /// Max speculative draft depth per round. The round machinery is
@@ -1022,7 +1024,7 @@ final class LlamaInference: @unchecked Sendable {
         } else {
             mtpOutputCount = 1
         }
-        self.nEmbd = Int(llama_model_n_embd(loadedModel))
+        self.nEmbd = Int(llama_model_n_embd_out(loadedModel))
         // The TARGET context stays a NORMAL context. Give it a recurrent-state
         // ring large enough to roll back a mispredicted draft (depth <= mtpMaxDraft)
         // with a cheap `llama_memory_seq_rm` instead of a full-state restore.
@@ -1094,7 +1096,7 @@ final class LlamaInference: @unchecked Sendable {
             let mtpSetupStart = Date()
             self.mtpEnabled = setupDraftContext(target: ctx)
             mtpSetupSeconds = Date().timeIntervalSince(mtpSetupStart)
-            FileLogger.shared.info("MTP \(self.mtpEnabled ? "enabled" : "unavailable") (two-context speculative, n_embd \(nEmbd), output slots \(mtpOutputCount), max draft \(mtpMaxDraft), draft batch \(draftBatchSize))")
+            FileLogger.shared.info("MTP \(self.mtpEnabled ? "enabled" : "unavailable") (two-context speculative, n_embd_out \(nEmbd), output slots \(mtpOutputCount), max draft \(mtpMaxDraft), draft batch \(draftBatchSize))")
         }
 
         // Load-gap breakdown (#6): where the engine's startup time went. The
@@ -3152,7 +3154,7 @@ final class LlamaInference: @unchecked Sendable {
             return true
         }
 
-        // Copies `nEmbd` floats of the post-norm next-token hidden state for the
+        // Copies `nEmbd` (n_embd_out) floats of the next-token hidden state for the
         // given output row out of a context's internal buffer into an owned Swift
         // array (the pointer is invalidated by the next decode). nil if the model
         // does not expose MTP hidden states.

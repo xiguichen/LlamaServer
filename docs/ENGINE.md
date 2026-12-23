@@ -313,6 +313,18 @@ draft-mtp `process()`. It is skipped when the draft shares the target's memory
   (`n_outputs == 0`) and crop non-output seed rows before the draft decode FFN,
   so 8 draft slots suffice for the one output row. MTP off keeps the original
   `ExpertStreamSpec.plan` policy unchanged.
+- **Hidden-state row width is `n_embd_out`, not `n_embd`.** The target's
+  nextn buffer and the draft batch's embd rows are `llama_model_n_embd_out`
+  floats wide (fork `llama_batch_compat::init` strides MTP state rows by
+  `n_embd_state = n_embd_out` for `LLAMA_CONTEXT_TYPE_MTP`). Dense Qwen models
+  have `n_embd_out == n_embd`, but qwen4exp sets it to `hc_mult × n_embd`
+  (hyper-connections). Using `n_embd` allocated each draft batch row too short,
+  so llama.cpp read past it: garbage draft inputs on every round, and on
+  2026-12-23 a `SIGBUS` in `vector::insert` from `mirrorPromptChunkIntoDraft`
+  at a 16k prompt (`LlamaServer-2026-12-23-131918.ips`). `nEmbd` now comes
+  from `llama_model_n_embd_out`. Unverified on device; next step is to re-run
+  the MTP-on bench (`PERFORMANCE.md`) and check that it no longer crashes
+  and that draft acceptance improves.
 
 ### Timings and the stats line
 
