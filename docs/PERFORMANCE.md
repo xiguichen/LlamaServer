@@ -856,7 +856,7 @@ The differences are about 3% in either direction, which is within thermal noise.
 | adaptive cap | min 1, mean 3.4, max 4, over 38 layers |
 
 - Read-ahead loaded 6% as many experts as the cache missed, so at most it saved about 3.7% of misses. That is why it does not move generation speed.
-- Precision is above the 60% threshold for growing the cap, but the cap is pinned at the app's ceiling of 4. Next: run the same two cases with **Read-ahead max = 16**.
+- Precision is above the 60% threshold for growing the cap, but the cap is pinned at the app's ceiling of 4. Next: run the same two cases with **Read-ahead max = 16** (measured below).
 
 ### Qwen4-35B-A3B MTP ON full sweep on `c72045a` (2026-12-23)
 
@@ -890,6 +890,45 @@ round; `emit` 0.02–0.03 and `host` 0.02–0.04 in every case; `sample` 0.35–
 - Single sample, one rep, thermals uncontrolled (~30% swing recorded); not a
   paired A/B. Read-ahead max 16 was not tested (requires an app-side setting
   change).
+
+### Qwen4-35B-A3B MTP ON with Read-ahead max = 16 on `c72045a` (2026-12-23)
+
+Read-ahead max was raised from the default **4** to **16** in the app's Server
+settings and the model was reloaded (log: `prefetch on (cap 16)`; adaptive cap
+`min 1, mean 6.3–7.5, max 16 over 38 layers`). Same build/config as the quick
+run above otherwise. `scripts/bench.py --contexts 200,8000 --repeats 2 --label
+readahead-16`, started 12:51 local, result `20261223-125103-*.json`; one client,
+app foreground, all cases `finish=length`, `reused=0`, path `mtp`.
+
+| target | prompt | rep | prefill s | prefill t/s | gen s | gen t/s | `draft-gpu` | `verify-gpu` | `wall` |
+|---|---|---|---|---|---|---|---|---|---|
+| 200 | 210 | 0 | 5.40 | 38.9 | 14.81 | 8.64 | 8.13 | 10.89 | 221.05 |
+| 8000 | 7,567 | 0 | 59.54 | 127.1 | 15.02 | 8.52 | 8.19 | 10.90 | 211.51 |
+| 200 | 220 | 1 | 5.66 | 38.9 | 14.14 | 9.05 | 8.05 | 10.38 | 199.18 |
+| 8000 | 7,991 | 1 | 61.42 | 130.1 | 13.90 | 9.21 | 7.75 | 9.67 | 190.44 |
+
+Medians (n=2): 200 → prefill **38.9 t/s**, gen **8.8 t/s**; 8,000 → prefill
+**128.6 t/s**, gen **8.9 t/s**. Versus cap 4 (`b13148` quick run medians
+40.5 / 125.4 prefill and 9.1 / 9.7 gen): prefill is within ±3%, generation is
+3–8% lower, i.e. cap 16 shows **no measurable gain** and sits inside the
+thermal band.
+
+Read-ahead counters (cap 4 from the quick run; cap 16 snapshots taken mid-run,
+so compare ratios, not totals):
+
+| measure | cap 4 | cap 16 |
+|---|---|---|
+| adaptive cap min / mean / max | 1 / 3.4 / 4 | 1 / 6.3–7.5 / **16** |
+| read ahead (experts) | 1,188 | 2,107 |
+| used / read ahead | 733 (61.7%) | 1,065 (**50.5%**) |
+| direct I/O MiB | 126,534.57 | 76,368.22 |
+| hits / misses shown | 114,231 / 19,578 (85.37%) | 91,368 / 16,413 (84.77%) |
+
+A larger cap loads more speculative experts at a lower hit precision (61.7% →
+50.5%); it still feeds only a few percent of misses, so generation does not
+move. Cap 4 stays the default. Not tested: caps 8 and 24, and a fresh paired
+cap-4 re-run immediately alongside this one (these two runs are sequential, not
+interleaved).
 
 ### Qwen4-35B-A3B MTP ON at 262,144 context: re-run on `7619c36` (2026-12-23)
 
