@@ -18,6 +18,7 @@ final class EngineConfigSpecTests: XCTestCase {
                      fullBank: Bool = false,
                      largeBatch: Bool = false,
                      prefetchCap: Int = ExpertStreamSpec.prefetchCap,
+                     moeTrace: Bool = false,
                      inMemorySnapshot: Bool = false,
                      path: String = "m.gguf") -> String {
         EngineConfigSpec.cacheKey(modelPath: path, contextSize: ctx,
@@ -27,6 +28,7 @@ final class EngineConfigSpecTests: XCTestCase {
                                   fullExpertBank: fullBank,
                                   largePrefillBatch: largeBatch,
                                   prefetchCap: prefetchCap,
+                                  moeTrace: moeTrace,
                                   inMemorySnapshot: inMemorySnapshot)
     }
 
@@ -58,6 +60,8 @@ final class EngineConfigSpecTests: XCTestCase {
                        "in-memory snapshot mode must be part of the key, else the toggle is ignored on restart")
         XCTAssertFalse(base == key(false, prefetchCap: 8),
                        "read-ahead cap must be part of the key, else the A/B measures one cap twice")
+        XCTAssertFalse(base == key(false, moeTrace: true),
+                       "routing trace must be part of the key, else turning it on reuses an untraced engine")
         XCTAssertEqual(key(false, prefetchCap: 8, inMemorySnapshot: true),
                        "m.gguf|131072|q8_0|true|false|false|true|prefetchCap8|inMemorySnapshot",
                        "the in-memory suffix stays last so the disk-key comparison still works")

@@ -103,6 +103,22 @@ final class ServerViewModel: ObservableObject {
     @Published var useExpertPrefetch: Bool = true
     /// Per-layer read-ahead cap (`ExpertStreamSpec.prefetchCapChoices`).
     @Published var expertPrefetchCap: Int = ExpertStreamSpec.prefetchCap
+    /// Write the device expert cache's routing trace to Documents/moe-traces
+    /// (`MoeTraceSpec`). Diagnostics only, so not persisted across launches.
+    @Published var recordMoeTrace: Bool = false
+
+    /// Documents/moe-traces, created on demand; nil if it cannot be created.
+    nonisolated static func moeTraceDirectory() -> URL? {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        let dir = docs.appendingPathComponent("moe-traces", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        } catch {
+            FileLogger.shared.warn("MoE routing trace: cannot create \(dir.path): \(error)")
+            return nil
+        }
+    }
     /// Spend all leftover KV budget on the device expert bank instead of
     /// capping it at the measured 32 slots/layer. Opt-in, default off; only
     /// affects the device cache path (`useDeviceExpertCache`).
@@ -461,6 +477,8 @@ final class ServerViewModel: ObservableObject {
         let fullExpertBank = self.useFullExpertBank
         let largePrefillBatch = self.useLargePrefillBatch
         let inMemorySnapshot = self.useInMemorySnapshot
+        let moeTraceDirectory = self.recordMoeTrace ? Self.moeTraceDirectory() : nil
+        let moeTrace = moeTraceDirectory != nil
         let initiallyPaused = !appIsActive
         // Cache identity must include EVERY setting baked into the engine at
         // construction — omitting one (as `useMtp` was) makes that toggle
@@ -473,6 +491,7 @@ final class ServerViewModel: ObservableObject {
                                                  fullExpertBank: fullExpertBank,
                                                  largePrefillBatch: largePrefillBatch,
                                                  prefetchCap: prefetchCap,
+                                                 moeTrace: moeTrace,
                                                  inMemorySnapshot: inMemorySnapshot)
         // Toggling only the automatic snapshot storage (memory vs disk) changes
         // the engine cache key (so the engine reloads) but NOT the persisted
@@ -484,6 +503,7 @@ final class ServerViewModel: ObservableObject {
             deviceExpertCache: deviceExpertCache, expertPrefetch: expertPrefetch,
             fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch,
             prefetchCap: prefetchCap,
+            moeTrace: moeTrace,
             inMemorySnapshot: false)
         let reloadPreservesSnapshot = loadedModelKey == modelKey ||
             loadedModelKey == diskSnapshotConfigKey ||
@@ -570,7 +590,7 @@ final class ServerViewModel: ObservableObject {
             }
             do {
                 let engineStart = Date()
-                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch, expertPrefetchCap: prefetchCap, fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch, inMemorySnapshot: inMemorySnapshot)
+                let engine = try LlamaInference(modelPath: modelPath, contextSize: ctxSize, useMtp: useMtp, kvCacheType: kvCache, yarnLongContext: yarnLongContext, deviceExpertCache: deviceExpertCache, useExpertPrefetch: expertPrefetch, expertPrefetchCap: prefetchCap, fullExpertBank: fullExpertBank, largePrefillBatch: largePrefillBatch, inMemorySnapshot: inMemorySnapshot, moeTraceDirectory: moeTraceDirectory)
                 engine.setPaused(initiallyPaused)
                 let engineSeconds = Date().timeIntervalSince(engineStart)
                 let server = LlamaHTTPServer(inference: engine)

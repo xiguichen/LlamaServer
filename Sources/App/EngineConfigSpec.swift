@@ -26,6 +26,7 @@ enum EngineConfigSpec {
                          fullExpertBank: Bool = false,
                          largePrefillBatch: Bool = false,
                          prefetchCap: Int = ExpertStreamSpec.prefetchCap,
+                         moeTrace: Bool = false,
                          inMemorySnapshot: Bool = false) -> String {
         // The full-bank flag is appended only when enabled so the default key
         // stays byte-identical to earlier builds and still finds their
@@ -35,7 +36,8 @@ enum EngineConfigSpec {
         let withBank = fullExpertBank ? key + "|fullExpertBank" : key
         let withLarge = largePrefillBatch ? withBank + "|largePrefillBatch" : withBank
         let withCap = prefetchCap != ExpertStreamSpec.prefetchCap ? withLarge + "|prefetchCap\(prefetchCap)" : withLarge
-        return inMemorySnapshot ? withCap + "|inMemorySnapshot" : withCap
+        let withTrace = moeTrace ? withCap + "|moeTrace" : withCap
+        return inMemorySnapshot ? withTrace + "|inMemorySnapshot" : withTrace
     }
 
     /// Cache key for a manually saved prompt snapshot. Manual saves always

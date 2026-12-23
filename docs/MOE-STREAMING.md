@@ -215,8 +215,13 @@ the target's full-bank ceiling.
    prefetch on and off. If the fork lacks the needed fix/param, update the fork
    and publish a new xcframework release before bumping this app
    (`docs/STACK.md`).
-   **Read-ahead cap is a launch setting (not yet measured).** *Read-ahead cap*
-   (4/8/16/24 experts per layer, default 4) sets `moe_cache_prefetch`;
+   **Read-ahead max is a launch setting (not yet measured).** *Read-ahead max*
+   (4/8/16/24 experts per layer, default 4) sets `moe_cache_prefetch`, the
+   ceiling of the fork's per-layer adaptive cap (`b13148`): each layer starts
+   at 4 and grows by one while its read-ahead precision (EWMA) is ≥60%, or
+   shrinks while it is <30%, so the default can only shrink. The log adds
+   `read ahead = N, used = U of C (P%)` and `adaptive read-ahead cap: min/mean/max`;
+   `LLAMA_MOE_CACHE_PREFETCH_ADAPT=0` restores the fixed cap (no app toggle yet).
    `ExpertStreamSpec.resolvedPrefetchCap` bounds it at half the slices the
    bank can hold (`slots × 40` for the device bank) so read-ahead cannot evict
    the demand set. A non-default cap is in the engine cache key (a reload) but
@@ -306,12 +311,12 @@ covered or are not worth it yet:
 | Idea | Status | Evidence |
 |---|---|---|
 | Adaptive MTP draft depth | App: `MtpDepthController` (`docs/ENGINE.md` → *Depth*) | Not measured on device |
-| Read-ahead cap A/B | App: *Read-ahead cap* setting (Gaps #1) | Not measured on device |
+| Read-ahead cap A/B | App: *Read-ahead max* setting (Gaps #1); fork `b13148` measures precision and adapts the cap per layer below it | Not measured on device |
 | Memory-pressure margin | App: level-tagged `MEMORY PRESSURE` log; margin is the existing 256 MB `safetyBytes` (`docs/MEMORY.md`) | Not yet seen on device |
 | Speculation-window expert reuse | Already in the fork | `moe_cache_lru::plan()` unions the experts of every ubatch token (the MTP verify batch) before choosing victims, and `stage_fills` merges consecutive expert/slot runs into one read |
 | Layer-wise mixed precision | Already in the model | UD-IQ2_XS is Unsloth's dynamic per-layer quant: the load log reports `file size 22.78 GiB (3.47 BPW)` against 2.31 nominal |
 | Global hot-expert residency | Already in the fork | The cache is ClassLRU with CRF frequency classes (128-token half-life; victim score age/2^class), so frequently routed experts survive across layers and tokens; a static pin would duplicate this with less adaptivity |
-| Contiguous flash layout | Not done | Each miss reads 3 tensors of ~0.32 MiB (~0.97 MiB) and the reader already runs 8 parallel reads; it needs a repacked 22 GB GGUF plus loader changes for an unmeasured gain. Next: record a routing trace (`LLAMA_MOE_CACHE_TRACE=path`) and replay it with `scripts/moe-cache-tune.py` in the fork to estimate the read count saved before building a repack |
+| Contiguous flash layout | Tooling only | Each miss reads 3 tensors of ~0.32 MiB (~0.97 MiB); a fused per-expert layout would make it one read of the same bytes. Turn on *Record MoE routing trace* (off by default, needs the device expert cache): each context writes `Documents/moe-traces/moe-trace-<UTC session>-<NNNN>.mct` (Files app/Finder). Replay with the fork's `scripts/moe-cache-layout.py --cache-mib <bank MiB> <traces>`. A synthetic Qwen-shaped trace gives 1.00 experts per merged run, so fused saves 2/3 of reads; whether that saves time depends on device flash IOPS at 340 KiB vs 1 MiB, also unmeasured. Repack + loader only after both numbers justify a 22 GB repack |
 
 ## How to try it on a device
 

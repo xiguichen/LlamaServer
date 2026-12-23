@@ -211,6 +211,25 @@ final class LlamaInference: @unchecked Sendable {
     /// passed to the fork; reused by `recreateContext()`.
     private var expertPrefetchCap = 0
 
+    /// Directory the target context's MoE routing traces go to, nil when
+    /// tracing is off (`MoeTraceSpec`). Each creation writes its own file.
+    private var moeTraceDirectory: URL?
+    private var moeTraceSession = ""
+    private var moeTraceIndex = 0
+
+    /// Runs `body` with `LLAMA_MOE_CACHE_TRACE` set to trace file `index` when
+    /// `directory` is set, and always unset afterwards so the draft and
+    /// pre-warm contexts never open (and truncate) a trace. Static because
+    /// `init` calls it before `self` is fully initialized.
+    private static func withMoeTrace<T>(directory: URL?, session: String, index: Int, _ body: () -> T) -> T {
+        guard let directory else { return body() }
+        let url = directory.appendingPathComponent(MoeTraceSpec.fileName(session: session, index: index))
+        setenv(MoeTraceSpec.environmentKey, url.path, 1)
+        defer { unsetenv(MoeTraceSpec.environmentKey) }
+        FileLogger.shared.info("MoE routing trace: \(url.lastPathComponent)")
+        return body()
+    }
+
     /// Logical max tokens per llama_decode call. A single decode must NOT exceed
     /// this or llama.cpp aborts (ggml_abort) — the prompt is decoded in chunks.
     let batchSize: Int
@@ -327,7 +346,7 @@ final class LlamaInference: @unchecked Sendable {
         }
     }
 
-    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, expertPrefetchCap requestedPrefetchCap: Int = ExpertStreamSpec.prefetchCap, fullExpertBank: Bool = false, largePrefillBatch: Bool = false, inMemorySnapshot: Bool = false) throws {
+    init(modelPath: String, contextSize requestedContext: Int = 131072, threads: Int32 = 0, useMtp: Bool = false, mtpHeads: Int = 0, kvCacheType requestedKVCacheType: KVCacheType = .f16, yarnLongContext requestedYarnLongContext: Bool = false, deviceExpertCache: Bool = false, useExpertPrefetch: Bool = true, expertPrefetchCap requestedPrefetchCap: Int = ExpertStreamSpec.prefetchCap, fullExpertBank: Bool = false, largePrefillBatch: Bool = false, inMemorySnapshot: Bool = false, moeTraceDirectory: URL? = nil) throws {
         self.useMtp = useMtp
         self.mtpHeads = mtpHeads
         self.inMemorySnapshot = inMemorySnapshot
@@ -885,6 +904,12 @@ final class LlamaInference: @unchecked Sendable {
         expertPrefetch = plannedExpertPrefetch
         expertPrefetchCap = plannedExpertPrefetchCap
         expertCacheBytes = plannedExpertCacheBytes
+        // Only a device expert cache writes a routing trace.
+        let traceDirectory = plannedExpertCacheBytes > 0 ? moeTraceDirectory : nil
+        let traceSession = MoeTraceSpec.session(for: Date())
+        self.moeTraceDirectory = traceDirectory
+        self.moeTraceSession = traceSession
+        self.moeTraceIndex = 1
         draftExpertCacheSlots = plannedDraftExpertSlots
         draftExpertCacheBytes = plannedDraftExpertCacheBytes
         let kvBudget = plan.bindingKvBudgetBytes
@@ -1066,7 +1091,9 @@ final class LlamaInference: @unchecked Sendable {
             ? ", in-memory snapshot reserve ~\(snapshotReserveAtContext / (1024 * 1024)) MB"
             : ""
         FileLogger.shared.info("creating context (\(effective) tokens, batch \(batchSize) [fast prefill \(fastPrefill), kv slack \(kvSlack / (1024 * 1024)) MB]\(snapshotNote), swa_window \(nSwa), swa_full on, mtp=\(wantMtp)\(expertNote)\(draftExpertNote)) for '\(self.modelName)'")
-        guard let ctx = llama_init_from_model(loadedModel, ctxParams) else {
+        guard let ctx = Self.withMoeTrace(directory: traceDirectory, session: traceSession, index: 0, {
+            llama_init_from_model(loadedModel, ctxParams)
+        }) else {
             FileLogger.shared.error("context creation returned NULL (ctx=\(effective), batch=\(batchSize))")
             let ctxMem = ByteCountFormatter.string(fromByteCount: Int64(chargedBytesPerToken * effective), countStyle: .memory)
             let compMem = ByteCountFormatter.string(fromByteCount: Int64(bindingComputeBytes), countStyle: .memory)
@@ -1409,7 +1436,11 @@ final class LlamaInference: @unchecked Sendable {
         }
         Self.applyCacheAndRopeParams(&ctxParams, kvCacheType: kvCacheType, yarnLongContext: yarnLongContext, context: contextSize)
         
-        guard let ctx = llama_init_from_model(model, ctxParams) else {
+        let traceIndex = moeTraceIndex
+        moeTraceIndex += 1
+        guard let ctx = Self.withMoeTrace(directory: moeTraceDirectory, session: moeTraceSession, index: traceIndex, {
+            llama_init_from_model(model, ctxParams)
+        }) else {
             // `context` still holds the freed pointer; leave `contextValid` false
             // so generate()/unload() never touch it. The engine is now unusable
             // and the next request will surface a clear error.
