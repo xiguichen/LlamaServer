@@ -1048,6 +1048,42 @@ Cache counters at 08:42 (`ubatch <= 8`):
 - The end-to-end time for an 8k prompt with a 128-token reply is **17% shorter** (75.2 → 62.3 s). The 200-token case is unchanged, within noise.
 - n=2 per target, one session, thermals not controlled. Not measured: 16k and 32k prompts, 262,144 context with batch 2,048 (the reserve is only 243.5 MiB above the 132k measurement), and MTP off with batch 2,048.
 
+### Expert slot reuse: offline replay of device routes (2026-12-24)
+
+**Keep the original ClassLRU default.** These are simulated demand uploads, not
+flash reads, app throughput or a live read-ahead comparison. Fork `3f6ce7255`:
+`python scripts/moe-cache-tune.py --compare-policies 2160.64453125 trace.mct ...`.
+Each file starts cold. No CPU share, no read-ahead, no draft traffic. The
+32-slot **budget** is 2,265,600,000 bytes. The 200K device log at 09:10:28
+shows **1,365 physical slots over 24 iq2_s layers and 910 over 16 iq3_xxs
+layers**, not 32 per layer. The separate one-layer q4_K draft bank has 32.
+
+| Qwen4-35B-A3B routes | routed tokens | default MiB/token | refresh class at eviction | stronger frequency protection |
+|---|---:|---:|---:|---:|
+| 200K run prefix (screening) | 1,002 | 30.551 | 30.679 (+0.42%) | 29.837 (-2.33%) |
+| 12 other captures | 15,365 | 50.473 | 50.578 (+0.21%) | 50.916 (+0.88%) |
+| All, weighted by token count | 16,367 | 49.253 | 49.360 (+0.22%) | 49.626 (+0.76%) |
+
+Source: `20261224-011027-0000` from the `9f977e1` 200K run below (MTP on,
+batch 2048, **full expert bank OFF**, read-ahead max 4 at capture). Only the
+first 1,477,296 bytes through the last complete 40-layer round were replayed;
+the live file ended mid-record. Other complete, nonempty `20261223` traces:
+`121322-0000`, `125041-0000`, `141120-0000`, `145617-0000` through `0008`.
+These are not 13 independent workloads. MCT1 does not identify topic changes,
+record prediction logits or equate routed tokens with emitted tokens.
+
+Native planner `9a6d39038` matched Python upload bytes on all 13 files for
+baseline and stronger protection (`age / 2^(1.5 * class)`): 32,794 vs 32,030
+misses on the 200K prefix, 850,340 vs 856,771 over 3,766,758 distinct
+layer/ubatch demands overall. Live decay lost on 12/13 files and stays
+replay-only. Stronger protection won on 5/13 and is opt-in only.
+
+**Next, unmeasured:** build with fork `9a6d39038` or later, leave
+`LLAMA_MOE_CACHE_FAVOR_HOT` off, and pair the same prompts on the phone with
+`LLAMA_MOE_CACHE_PREFETCH_GUARD=0` vs `1` and adaptive read-ahead enabled.
+Compare demand misses, read-ahead used/checked, uploaded bytes per emitted
+token and generation t/s. The installed `b13148` cannot run this comparison.
+
 ### Qwen4-35B-A3B 200K context (204,800) with batch 2048 and 32 slots (`9f977e1`, 2026-12-24)
 
 Date: 2026-12-24, started at 09:11 local. The run used `scripts/bench.py --contexts 200,8000,32000 --repeats 2 --label ctx200k-b2048-mtp-32slot` and wrote result JSON `20261224-011141`. There was one client, and the app stayed in the foreground. Every case finished with `finish=length`, `reused=0` and path `mtp`, with no errors or crash. It is the first run with the new 128K/200K context picker set to **200K**.
