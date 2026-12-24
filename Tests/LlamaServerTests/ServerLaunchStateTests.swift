@@ -20,6 +20,16 @@ final class ServerLaunchStateTests: XCTestCase {
         XCTAssertEqual(ServerLaunchStateStore.load(from: defaults), .defaults)
     }
 
+    func testContextSizeSnapsToNearestPickerChoice() {
+        XCTAssertEqual(ServerLaunchState.snappedContextSize("131072"), "131072")
+        XCTAssertEqual(ServerLaunchState.snappedContextSize("204800"), "204800")
+        XCTAssertEqual(ServerLaunchState.snappedContextSize("132214"), "131072")
+        XCTAssertEqual(ServerLaunchState.snappedContextSize("262144"), "204800")
+        XCTAssertEqual(ServerLaunchState.snappedContextSize("4096"), "131072")
+        XCTAssertEqual(ServerLaunchState.snappedContextSize("abc"), "131072")
+        XCTAssertTrue(ServerLaunchState.contextSizeChoices.contains(Int(ServerLaunchState.defaults.contextSize)!))
+    }
+
     func testRoundTripRestoresModelSettingsAndRunningIntent() {
         let defaults = makeDefaults()
         let state = ServerLaunchState(

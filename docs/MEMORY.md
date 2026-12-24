@@ -287,6 +287,25 @@ silently a hard-cap case.
 
 ## KV cache sizing
 
+### UI context choices: 128K and 200K
+
+The Server section offers a picker with two values, 131,072 (128K) and 204,800 (200K)
+(`ServerLaunchState.contextSizeChoices`), instead of a free-text field. A saved
+state from before the picker (e.g. `262144`, `132214`) snaps to the nearest choice
+on launch (`snappedContextSize`).
+
+200K is the largest round choice that keeps the full 32-slot bank for Qwen4-35B-A3B
+at batch 2048 with MTP. With the current compute reserves, the planner keeps all 32
+slots up to 232,704 tokens; above that the bank shrinks (29 slots at 262,144, run E).
+At 200K the plan leaves about 199 MiB of KV slack plus the 256 MiB safety margin.
+
+The 200K budget is an **estimate**. Compute buffers are measured only at 132k
+(2,357 MiB main + 102 MiB draft, against a 3,800 MiB reserve). The QSA mask grows
+about 4 KB per context token for each [n_kv × 2048] f16 tensor alive at once, and
+that tensor count is not measured. The reserve covers growth from up to about 4 such
+tensors at 200K. Next step: load 200K at batch 2048 and record the `sched_reserve`
+MTL0/CPU lines.
+
 ### Head dims come from GGUF
 
 Read `attention.key_length` / `value_length` (suffix-matched via

@@ -82,9 +82,25 @@ struct ServerLaunchState: Codable, Equatable {
         wasRunning = try c.decode(Bool.self, forKey: .wasRunning)
     }
 
+    /// The context sizes the UI offers: 128K and 200K. 200K stays under the
+    /// 32-slot expert-bank limit (232,704 tokens at batch 2048 + MTP); see
+    /// docs/MEMORY.md.
+    static let contextSizeChoices = [131_072, 204_800]
+
+    /// Snap a saved or typed context size to the nearest offered choice, so a
+    /// state saved before the picker existed (e.g. "262144", "132214") still
+    /// restores to a value the picker can show. Unparseable input → 128K.
+    static func snappedContextSize(_ raw: String) -> String {
+        guard let value = Int(raw.trimmingCharacters(in: .whitespaces)) else {
+            return String(contextSizeChoices[0])
+        }
+        let nearest = contextSizeChoices.min { abs($0 - value) < abs($1 - value) }!
+        return String(nearest)
+    }
+
     static let defaults = ServerLaunchState(
         port: "8443",
-        contextSize: "262144",
+        contextSize: "204800",
         useMtp: false,
         useDeviceExpertCache: false,
         useExpertPrefetch: true,

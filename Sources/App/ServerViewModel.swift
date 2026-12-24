@@ -63,7 +63,7 @@ final class ServerViewModel: ObservableObject {
     /// Invalidates a late stop completion after `unloadEngine()` takes over.
     private var stopGeneration = 0
     @Published var port: String = "8443"
-    @Published var contextSize: String = "262144"
+    @Published var contextSize: String = "204800"
     /// The in-app log panel's buffer.
     ///
     /// Deliberately a separate observable, not `@Published` on this object:
@@ -176,7 +176,7 @@ final class ServerViewModel: ObservableObject {
         // the persisted KV prompt snapshot.
         let launch = ServerLaunchStateStore.load()
         port = launch.port
-        contextSize = launch.contextSize
+        contextSize = ServerLaunchState.snappedContextSize(launch.contextSize)
         useMtp = launch.useMtp
         useDeviceExpertCache = launch.useDeviceExpertCache
         useExpertPrefetch = launch.useExpertPrefetch
