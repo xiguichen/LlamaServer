@@ -958,9 +958,8 @@ and over-reserved the target by ~2.0 GiB. The constants are now
 measured 102.45 MiB draft workspace). With those values the 132,214-context
 MTP-on plan keeps `batch 2048`, the **32-slot 2,160 MB target bank** + 55 MB
 draft cache, and **608 MB** KV slack — the same memory layout as batch 1024.
-The different batch is therefore expected to give the 153/149 t/s prefill
-without the 14-slot generation penalty; the device re-run on the new build is
-pending install.
+Measured on `5544e0e` in the next section: prefill 158.4 t/s at 8k with
+generation unchanged at 9.7 t/s.
 
 | prompt | prefill s / t/s | gen s / t/s | ms/token | rounds | hit % | depth | `verify` | `wall`/round |
 |---|---|---|---|---|---|---|---|---|
@@ -997,9 +996,57 @@ same day (prefill 37.1 / 127.6 / 130.1 t/s; gen 8.48 / 9.31 / 9.26 t/s at
   cold long prompts with short replies 2,048 is better.
 - Not measured: MTP off with 2,048 (where the 32-slot bank still fits by the
   plan tests), and interleaved repeats to separate the thermal swing. The
-  tightened 2,048 reserve (32-slot bank + MTP on) is also not re-measured on
-  device yet; the 2,048 prefill numbers above are from `c72045a`, where the bank
-  was 14 slots.
+  tightened 2,048 reserve (32-slot bank + MTP on) is measured in the next
+  section (*Large prefill batch 2048 with the measured reserve*).
+
+### Qwen4-35B-A3B Large prefill batch 2048 with the measured reserve (`5544e0e`, 2026-12-24)
+
+Date: 2026-12-24, started at 08:40 local. The run used `scripts/bench.py --contexts 200,8000 --repeats 2 --label quick-batch2048-5544e0e` and wrote result JSON `20261224-004028`. It is a short run: no 16k or 32k cases. There was one client, and the app stayed in the foreground. Every case finished with `finish=length`, `reused=0` and path `mtp`, with no errors.
+
+| setting | value |
+|---|---|
+| build | `llamaserver-5544e0e` (fork `b13148`) |
+| Large prefill batch | **ON** (`batch 2048`) |
+| MTP | **ON**: max draft 2, adaptive depth |
+| full expert bank | **OFF** |
+| read-ahead max | 4 |
+| context | 132,214 |
+| KV | q4_0, 6,336 B/token |
+
+The 2,048 reserve is now measured instead of extrapolated, so the log line reads `batch 2048 [kv slack 608 MB] … device expert cache 2160 MB, device draft expert cache 55 MB`. That is the same 32-slot bank as batch 1,024. On the 14-slot `c72045a` run above it was 945 MB, with 24 MB of slack. `sched_reserve` measured the target at 2,144.85 MTL0 + 211.66 CPU MiB, the same as the 2026-12-23 measurement.
+
+| prompt | prefill s / t/s | gen s / t/s | rounds | hit % | accepted | depth | tok/round | `draft` | `verify` | `draft-gpu` | `verify-gpu` | `wall` |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 210 | 5.62 / 37.4 | 14.83 / 8.63 | 73 | 69 | 54 | 0.74 | 1.75 | 11.03 | 173.02 | 8.31 | 10.37 | 203.11 |
+| 7,567 | 47.52 / **159.2** | 13.22 / **9.68** | 71 | 78 | 57 | 0.80 | 1.80 | 6.51 | 161.23 | 8.00 | 10.08 | 186.16 |
+| 220 | 5.38 / 40.9 | 13.48 / 9.49 | 71 | 73 | 56 | 0.79 | 1.80 | 6.93 | 164.33 | 8.22 | 10.16 | 189.91 |
+| 7,991 | 50.71 / **157.6** | 13.13 / **9.75** | 60 | 75 | 67 | 1.12 | 2.13 | 10.97 | 184.27 | 12.92 | 10.08 | 218.82 |
+
+The `draft`, `verify`, `draft-gpu`, `verify-gpu` and `wall` columns are milliseconds per speculative round.
+
+Cache counters at 08:42 (`ubatch <= 8`):
+
+| measure | value |
+|---|---|
+| hits / misses | 91,600 / 15,034 |
+| hit rate | **85.90%** (14-slot run: 61.8–62.5%) |
+| read ahead used | 606 of 1,021 (59.4%) |
+| adaptive cap | mean 3.2, max 4 |
+
+`MtpDepthController` ran mostly at depth 1 during the first three cases (`d1 213 rd`, `d2 62 rd` by the end), which is why `depth` is below 1 there. It returned to depth 2 for the last case.
+
+**Medians compared with batch 1,024:**
+
+| prompt | batch 1,024 (`c72045a`, quick run, 2026-12-23) | batch 2,048, 14 slots (`c72045a`) | **batch 2,048, 32 slots (`5544e0e`)** |
+|---|---|---|---|
+| ~200 prefill / gen t/s | 40.5 / 9.1 | 40.3 / 7.6 | **39.1 / 9.1** |
+| ~8,000 prefill / gen t/s | 125.4 / 9.7 | 153.0 / 7.1 | **158.4 / 9.7** |
+| ~8,000 prefill + 128-token gen wall | 75.2 s | 67–72 s | **62.3 s** |
+
+- **Prefill at 8k is +26%** (125.4 → 158.4 t/s), matching the earlier 2,048 gain.
+- **Generation no longer pays for it**: 9.7 t/s at 8k and 9.1 t/s at 200, equal to batch 1,024. The hit rate is back to about 86% because the bank is 32 slots again.
+- The end-to-end time for an 8k prompt with a 128-token reply is **17% shorter** (75.2 → 62.3 s). The 200-token case is unchanged, within noise.
+- n=2 per target, one session, thermals not controlled. Not measured: 16k and 32k prompts, 262,144 context with batch 2,048 (the reserve is only 243.5 MiB above the 132k measurement), and MTP off with batch 2,048.
 
 ### Qwen4-35B-A3B MTP ON at 262,144 context: re-run on `7619c36` (2026-12-23)
 

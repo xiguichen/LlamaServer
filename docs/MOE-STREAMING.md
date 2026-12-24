@@ -170,7 +170,7 @@ experts, 8 active. Fork breakdown (HANDOFF):
    the engine cache key (appended only when on, so the default key still finds
    snapshots saved by earlier builds) and reloads the engine when flipped.
 
-9. **Large prefill batch (opt-in, unmeasured).** *Large prefill batch (MoE,
+9. **Large prefill batch (opt-in, measured at 132k).** *Large prefill batch (MoE,
    2048, device cache only)* adds a 2,048-token tier to `KVCacheSpec.contextPlan`
    (`[2048, 1024, 512]`) with a **measured** 2,600 MiB target-compute reserve
    (2,400 MiB on the MTP system cap) from the 2026-12-23 `c72045a` log:
@@ -191,9 +191,11 @@ experts, 8 active. Fork breakdown (HANDOFF):
    5,600 MiB compute reserve; the measured `sched_reserve` buffers are only
    2,356.51 + 102.45 MiB, so the tightened reserve keeps **batch 2048 + the
    32-slot bank** (2,160 MB bank, 55 MB draft cache, 608 MB KV slack) with
-   MTP on. The on-device re-run on the new build is pending install; MTP-off
-   2,048 is still unmeasured. See `docs/PERFORMANCE.md` → *Qwen4-35B-A3B Large
-   prefill batch 2048*.
+   MTP on. Measured on `5544e0e` (2026-12-24, 200/8,000 prompts x2): prefill
+   **158.4 t/s** at 8k (+26% vs batch 1,024) with generation unchanged at
+   **9.7 t/s** and hit rate 85.9%. MTP-off 2,048, 16k/32k prompts and 262,144
+   context with 2,048 are still unmeasured. See `docs/PERFORMANCE.md` →
+   *Large prefill batch 2048 with the measured reserve*.
 
 Slot sizing is `ExpertStreamSpec.plan` (pure, tested) when MTP is off:
 leftover KV after context and safety, divided by the per-slot cost (40 layers ×
