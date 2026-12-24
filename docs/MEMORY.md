@@ -297,14 +297,18 @@ on launch (`snappedContextSize`).
 200K is the largest round choice that keeps the full 32-slot bank for Qwen4-35B-A3B
 at batch 2048 with MTP. With the current compute reserves, the planner keeps all 32
 slots up to 232,704 tokens; above that the bank shrinks (29 slots at 262,144, run E).
-At 200K the plan leaves about 199 MiB of KV slack plus the 256 MiB safety margin.
+At 200K the plan leaves 170 MiB of KV slack plus the 256 MiB safety margin.
 
-The 200K budget is an **estimate**. Compute buffers are measured only at 132k
-(2,357 MiB main + 102 MiB draft, against a 3,800 MiB reserve). The QSA mask grows
-about 4 KB per context token for each [n_kv × 2048] f16 tensor alive at once, and
-that tensor count is not measured. The reserve covers growth from up to about 4 such
-tensors at 200K. Next step: load 200K at batch 2048 and record the `sched_reserve`
-MTL0/CPU lines.
+**Measured on 2026-12-24 (`9f977e1`)**: at 204,800 tokens the compute buffers are
+2,146.23 MTL0 + 283.45 CPU MiB (main) and 141.61 + 11.69 MiB (draft), 2,583 MiB in total.
+At 132k the total was 2,459 MiB, so the growth is about 1.8 KB per context token,
+not the ~4 KB per mask tensor estimated from the QSA graph. The Metal buffer is almost
+flat; the growth is in the CPU and draft buffers. About 1,217 MiB of the 3,800 MiB
+reserve is unused at 200K, and growth to 232,704 tokens adds only ~50 MiB. Benchmark:
+`docs/PERFORMANCE.md` → *200K context (204,800) with batch 2048 and 32 slots*.
+
+Possible next step (not done): fit the batch-2048 reserves to these measurements to
+fund a larger context with all 32 slots.
 
 ### Head dims come from GGUF
 

@@ -1048,6 +1048,69 @@ Cache counters at 08:42 (`ubatch <= 8`):
 - The end-to-end time for an 8k prompt with a 128-token reply is **17% shorter** (75.2 → 62.3 s). The 200-token case is unchanged, within noise.
 - n=2 per target, one session, thermals not controlled. Not measured: 16k and 32k prompts, 262,144 context with batch 2,048 (the reserve is only 243.5 MiB above the 132k measurement), and MTP off with batch 2,048.
 
+### Qwen4-35B-A3B 200K context (204,800) with batch 2048 and 32 slots (`9f977e1`, 2026-12-24)
+
+Date: 2026-12-24, started at 09:11 local. The run used `scripts/bench.py --contexts 200,8000,32000 --repeats 2 --label ctx200k-b2048-mtp-32slot` and wrote result JSON `20261224-011141`. There was one client, and the app stayed in the foreground. Every case finished with `finish=length`, `reused=0` and path `mtp`, with no errors or crash. It is the first run with the new 128K/200K context picker set to **200K**.
+
+| setting | value |
+|---|---|
+| build | `llamaserver-9f977e1` (fork `b13148`) |
+| context | **204,800 (200K)** |
+| Large prefill batch | **ON** (`batch 2048`) |
+| MTP | **ON**: max draft 2, adaptive depth |
+| device expert cache | **ON**: 2,160 MB = **32 slots**, plus a 55 MB draft cache |
+| full expert bank | **OFF** |
+| read-ahead | ON, max 4 |
+| KV | q4_0, 6,336 B/token |
+| kv slack | **170 MB** (the planner predicts 170.1 MiB; 608 MB at 132k) |
+| YaRN | off |
+
+**Compute buffers measured at 200K** (`sched_reserve`) compared with 132k:
+
+| buffer | 132,214 | 204,800 | Δ |
+|---|---|---|---|
+| target MTL0 (n_tokens 2048) | 2,144.85 | 2,146.23 | +1.4 |
+| target CPU | 211.66 | 283.45 | +71.8 |
+| draft MTL0 + CPU (n_tokens 64) | 102.45 | 141.61 + 11.69 = 153.30 | +50.9 |
+| **total, MiB** | 2,458.96 | **2,582.98** | **+124 (~1.8 KB per context token)** |
+
+The reserve is 3,800 MiB, so about **1,217 MiB stays unused at 200K**. The context-dependent compute is much smaller than the QSA-mask estimate (about 4 KB per token for each mask), and the Metal buffer is almost flat. Extrapolated to the planner's 32-slot limit (232,704 tokens), the growth is only about +50 MiB. Memory is not the risk at 200K.
+
+| prompt | prefill s / t/s | gen s / t/s | rounds | hit % | accepted | depth | tok/round | `draft` | `verify` | `draft-gpu` | `verify-gpu` | `wall` |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 210 | 6.18 / 34.0 | 14.50 / 8.83 | 69 | 78 | 58 | 0.84 | 1.86 | 11.99 | 179.31 | 8.51 | 10.09 | 210.11 |
+| 7,567 | 49.72 / **152.2** | 12.73 / **10.05** | 75 | 65 | 53 | 0.71 | 1.71 | 10.74 | 140.72 | 8.70 | 9.48 | 169.74 |
+| 31,896 | 240.61 / **132.6** | 15.34 / 8.34 | 63 | 68 | 65 | 1.03 | 2.03 | 30.44 | 188.44 | 14.33 | 9.86 | 243.51 |
+| 220 | 8.45 / 26.0 | 10.72 / 11.94 | 59 | 72 | 68 | 1.15 | 2.17 | 10.58 | 147.58 | 15.28 | 8.08 | 181.71 |
+| 8,013 | 59.67 / 134.3 | 13.16 / 9.72 | 71 | 74 | 56 | 0.79 | 1.80 | 7.75 | 158.21 | 9.55 | 9.50 | 185.40 |
+| 31,909 | 227.77 / **140.1** | 14.28 / 8.97 | 63 | 77 | 64 | 1.02 | 2.03 | 13.36 | 190.15 | 11.94 | 10.58 | 226.62 |
+
+The `draft`, `verify`, `draft-gpu`, `verify-gpu` and `wall` columns are milliseconds per speculative round.
+
+Expert cache counters (`ubatch <= 8`):
+
+| measure | value |
+|---|---|
+| hits / misses at 09:18 | 151,962 / 25,175 |
+| hit rate | **85.79%** (84.63% at 09:17) |
+| read ahead used | 883 of 1,494 (59.1%) |
+| adaptive cap | mean 3.1, max 4 |
+
+**Medians compared with earlier runs:**
+
+| prompt | 132k, batch 1,024 (run D, `7619c36`, n=1) | 132k, batch 2,048 (`5544e0e`) | **200K, batch 2,048 (`9f977e1`)** | 262k, batch 1,024, 29 slots (run E, n=1) |
+|---|---|---|---|---|
+| ~200 prefill / gen t/s | 38.8 / 9.40 | 39.1 / 9.1 | **30.0 / 10.4** | 39.0 / 8.87 |
+| ~8,000 prefill / gen t/s | 127.1 / 9.41 | 158.4 / 9.7 | **143.2 / 9.9** | 123.9 / 8.97 |
+| ~32,000 prefill / gen t/s | 122.4 / 9.33 | — | **136.3 / 8.7** | 112.9 / 8.66 |
+| ~8,000 prefill + 128-token gen wall | — | 62.3 s | **67.7 s** (62.5 / 72.9) | — |
+
+- **200K runs stable with all 32 slots.** It held the same hit rate as 132k (about 86%), and all 6 cases completed.
+- **Generation is unchanged** from 132k: 9.9 t/s at 8k and 8.7 t/s at 32k, within noise. 32k is 9.3 t/s at 132k batch 1,024 and 8.66 t/s at 262k with 29 slots.
+- **Prefill at 32k is 136 t/s**, +11% over run D (batch 1,024 at 132k) and +21% over run E (262k).
+- **Prefill at 8k is 143 t/s, 10% below the 132k batch-2,048 run.** The two repeats spread widely (152 and 134), and the 200-token cases spread 34 vs 26 t/s. That suggests thermal or noise effects rather than a context cost; it was not paired A/B.
+- n=2 per target, one session, thermals not controlled. Not measured: a prompt longer than 32k at 200K, and MTP off at 200K.
+
 ### Qwen4-35B-A3B MTP ON at 262,144 context: re-run on `7619c36` (2026-12-23)
 
 Same configuration as run C above (which crashed), now on build `7619c36`:
